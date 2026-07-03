@@ -1,0 +1,31 @@
+[project]
+name = "llm-game-engine"
+version = "0.1.0"
+description = "LLM-driven high-freedom world simulation engine: LLM proposes, engine adjudicates."
+readme = "README.md"
+authors = [
+    { name = "kelsier_win", email = "evan.du.dog@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-ai-slim[openai]",
+    "python-dotenv",
+    "pyyaml",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "engine"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
