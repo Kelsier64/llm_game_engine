@@ -1,0 +1,75 @@
+name: demo
+start_time: "1200-05-01T08:00"
+
+locations:
+  forest:
+    name: 迷霧森林
+    description: 濃霧繚繞的密林，腳下是潮濕的苔蘚，遠處隱約可見石堡的輪廓。
+    size: [12, 12]
+    blocked:
+      - [5, 0]
+      - [5, 1]
+      - [5, 2]
+      - [5, 3]
+      - [8, 8]   # 古井本體
+    landmarks:
+      old_well:
+        anchor: [8, 8]
+        description: 一口古老的石井，井繩早已腐朽。
+    exits:
+      castle_gate:
+        to: castle
+        position: [11, 6]
+        arrival: [0, 4]
+
+  castle:
+    name: 石堡
+    description: 巨大的石造城堡，大廳裡迴盪著風聲，壁爐的餘燼還帶著微溫。
+    size: [10, 8]
+    blocked:
+      - [4, 4]   # 長桌
+    landmarks:
+      fireplace:
+        anchor: [9, 0]
+        description: 大廳盡頭的壁爐，餘燼未熄。
+      long_table:
+        anchor: [4, 4]
+        description: 橡木長桌，桌面刻著舊日的紋章。
+    exits:
+      forest_gate:
+        to: forest
+        position: [0, 4]
+        arrival: [11, 6]
+
+entities:
+  - id: hero
+    kind: character
+    name: 亞拉岡
+    description: 風塵僕僕的遊俠。
+    tags: [player]
+    location: forest
+    tile: [1, 1]
+    props:
+      hunger: 55
+
+  - id: hunter
+    kind: character
+    name: 老獵人
+    description: 在森林裡狩獵了一輩子的沉默老人。
+    location: forest
+    tile: [3, 7]
+    props:
+      hunger: 40
+
+  - id: sword
+    kind: item
+    name: 鐵劍
+    description: 劍刃有些鏽跡，但依然鋒利。
+    location: forest
+    tile: [2, 3]
+
+  - id: bread
+    kind: item
+    name: 黑麵包
+    description: 硬得能敲釘子的旅行糧。
+    container: hunter

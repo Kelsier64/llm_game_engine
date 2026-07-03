@@ -1,0 +1,92 @@
+"""Scenario loader: YAML world definitions → SpaceGraph + initial entities.
+
+The player character is the entity tagged `player`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from engine.core.entity import Entity
+from engine.core.space import Exit, Landmark, Location, SpaceGraph
+
+
+@dataclass
+class Scenario:
+    name: str
+    space: SpaceGraph
+    entities: list[Entity]
+    start_time: datetime
+    player_id: str
+
+
+def _tile(value: list[int]) -> tuple[int, int]:
+    return (int(value[0]), int(value[1]))
+
+
+def load_scenario(path: str | Path) -> Scenario:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+
+    locations: dict[str, Location] = {}
+    for loc_id, loc in data["locations"].items():
+        width, height = loc["size"]
+        locations[loc_id] = Location(
+            id=loc_id,
+            name=loc["name"],
+            description=loc.get("description", ""),
+            width=width,
+            height=height,
+            blocked={_tile(t) for t in loc.get("blocked", [])},
+            landmarks={
+                name: Landmark(
+                    name=name,
+                    description=lm.get("description", ""),
+                    anchor=_tile(lm["anchor"]),
+                )
+                for name, lm in loc.get("landmarks", {}).items()
+            },
+            exits={
+                name: Exit(
+                    name=name,
+                    to_location=ex["to"],
+                    position=_tile(ex["position"]),
+                    arrival=_tile(ex["arrival"]),
+                )
+                for name, ex in loc.get("exits", {}).items()
+            },
+        )
+    space = SpaceGraph(locations=locations)
+
+    entities: list[Entity] = []
+    player_id: str | None = None
+    for spec in data["entities"]:
+        entity = Entity(
+            id=spec["id"],
+            kind=spec.get("kind", "prop"),
+            name=spec["name"],
+            description=spec.get("description", ""),
+            tags=set(spec.get("tags", [])),
+            props=dict(spec.get("props", {})),
+            location_id=spec.get("location"),
+            tile=_tile(spec["tile"]) if "tile" in spec else None,
+            container_id=spec.get("container"),
+        )
+        entities.append(entity)
+        if "player" in entity.tags:
+            if player_id is not None:
+                raise ValueError("scenario has more than one entity tagged 'player'")
+            player_id = entity.id
+    if player_id is None:
+        raise ValueError("scenario needs exactly one entity tagged 'player'")
+
+    return Scenario(
+        name=data.get("name", Path(path).stem),
+        space=space,
+        entities=entities,
+        start_time=datetime.fromisoformat(data["start_time"]),
+        player_id=player_id,
+    )
