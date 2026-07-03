@@ -9,6 +9,7 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from engine.agents.director import Director, build_director_agent
 from engine.agents.npc import NpcMind, build_decision_agent
 from engine.api import GameEngine
 from engine.core.entity import KIND_CHARACTER
@@ -42,12 +43,13 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
         narrator_model=azure_model("medium"),
         plausibility_model=azure_model("small"),
     )
-    engine = GameEngine(world, agents, save=save)
+    engine = GameEngine(world, agents, save=save, player_id=scenario.player_id)
 
     decision_agent = build_decision_agent(azure_model("small"))
     for entity in world.entities.values():
         if entity.kind == KIND_CHARACTER and entity.id != scenario.player_id:
             engine.attach_npc(NpcMind(entity.id, decision_agent))
+    engine.attach_director(Director(build_director_agent(azure_model("large"))))
     return engine, scenario.player_id
 
 

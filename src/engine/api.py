@@ -13,15 +13,19 @@ from typing import TYPE_CHECKING
 
 from engine.agents.perception import PerceptionService
 from engine.core.clock import Scheduler
+from engine.core.entity import SYSTEM_ACTOR
 from engine.core.events import Event
 from engine.core.world import WorldState
 from engine.io.persistence import SaveFile
 from engine.resolve.pipeline import AgentSet, ResolvePipeline, ResolveResult
 
 if TYPE_CHECKING:
+    from engine.agents.director import Director
     from engine.agents.npc import NpcMind
 
 EventSubscriber = Callable[[Event], None]
+
+_DIRECTOR_KEY = "$director"
 
 
 class GameEngine:
@@ -30,13 +34,16 @@ class GameEngine:
         world: WorldState,
         agents: AgentSet,
         save: SaveFile | None = None,
+        player_id: str | None = None,
     ) -> None:
         self.world = world
         self.pipeline = ResolvePipeline(world, agents)
         self.save = save
+        self.player_id = player_id
         self.perception = PerceptionService(world)
         self.scheduler = Scheduler()
         self.npcs: dict[str, NpcMind] = {}
+        self.director: Director | None = None
         self._subscribers: list[EventSubscriber] = [self.perception.on_event]
         if save is not None:
             # Persist any events the save file doesn't have yet (genesis on a
@@ -49,15 +56,18 @@ class GameEngine:
     def subscribe(self, fn: EventSubscriber) -> None:
         self._subscribers.append(fn)
 
+    def _publish(self, event: Event) -> None:
+        if self.save is not None:
+            self.save.append(event)
+        for fn in self._subscribers:
+            fn(event)
+
     async def submit_intent(
         self, actor_id: str, intent: str, advance_clock: bool = True
     ) -> ResolveResult:
         result = await self.pipeline.resolve(actor_id, intent)
         if result.ok and result.event is not None:
-            if self.save is not None:
-                self.save.append(result.event)
-            for fn in self._subscribers:
-                fn(result.event)
+            self._publish(result.event)
             if advance_clock:
                 # Time only moves when something happens; instant actions
                 # still cost a minute so the clock can't stall.
@@ -67,6 +77,18 @@ class GameEngine:
                 )
         return result
 
+    def commit_world_event(self, note: str, location_id: str | None = None) -> Event:
+        """A pure narrative event from the world itself (director, weather).
+
+        No effects, no state change — but characters perceive and remember it
+        like anything else.
+        """
+        event = self.world.commit(
+            SYSTEM_ACTOR, [], note=note, location_id=location_id
+        )
+        self._publish(event)
+        return event
+
     # ------------------------------------------------------------------ npcs
 
     def attach_npc(self, mind: NpcMind) -> None:
@@ -74,24 +96,59 @@ class GameEngine:
         self.npcs[mind.npc_id] = mind
         self.scheduler.schedule(self.world.clock.now, mind.npc_id)
 
+    def attach_director(self, director: Director) -> None:
+        self.director = director
+        self.scheduler.schedule(
+            self.world.clock.now + timedelta(minutes=director.every_minutes),
+            _DIRECTOR_KEY,
+        )
+
+    def _npc_is_offscreen(self, npc_id: str) -> bool:
+        if self.player_id is None:
+            return False
+        npc = self.world.entities.get(npc_id)
+        player = self.world.entities.get(self.player_id)
+        if npc is None or player is None:
+            return False
+        return npc.location_id != player.location_id
+
     async def catch_up_npcs(self) -> None:
-        """Run every NPC turn that is due at or before the current game time.
+        """Run every wake-up due at or before the current game time.
 
         NPC actions happen "inside" the time the player's actions consumed,
-        so they never advance the global clock themselves.
+        so they never advance the global clock. NPCs away from the player run
+        in schedule mode: no LLM call, they just note the passage of time —
+        that's the cost valve that lets a big world stay affordable.
         """
         while True:
             head = self.scheduler.pop_next()
             if head is None:
                 return
-            wake_at, npc_id = head
+            wake_at, key = head
             if wake_at > self.world.clock.now:
-                self.scheduler.schedule(wake_at, npc_id)  # not due yet
+                self.scheduler.schedule(wake_at, key)  # not due yet
                 return
-            mind = self.npcs.get(npc_id)
-            if mind is None:
+
+            if key == _DIRECTOR_KEY:
+                if self.director is not None:
+                    await self.director.sweep(self)
+                    self.scheduler.schedule(
+                        self.world.clock.now
+                        + timedelta(minutes=self.director.every_minutes),
+                        _DIRECTOR_KEY,
+                    )
+                continue
+
+            mind = self.npcs.get(key)
+            if mind is None or key not in self.world.entities:
+                continue  # detached or destroyed
+            if self._npc_is_offscreen(key):
+                mind.mark_offscreen(wake_at)
+                self.scheduler.schedule(
+                    self.world.clock.now + timedelta(minutes=60), key
+                )
                 continue
             minutes = await mind.take_turn(self)
             self.scheduler.schedule(
-                self.world.clock.now + timedelta(minutes=minutes), npc_id
+                self.world.clock.now + timedelta(minutes=minutes), key
             )

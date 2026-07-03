@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent
@@ -30,6 +31,12 @@ class NpcMind:
         self.npc_id = npc_id
         self.decision_agent = decision_agent
         self.memory = memory or MemoryStore()
+        self.offscreen_since: datetime | None = None
+
+    def mark_offscreen(self, at: datetime) -> None:
+        """Called when a turn is skipped because no observer is around."""
+        if self.offscreen_since is None:
+            self.offscreen_since = at
 
     async def take_turn(self, engine: GameEngine) -> int:
         """One perceive→decide→act cycle. Returns minutes until next wake-up."""
@@ -42,6 +49,15 @@ class NpcMind:
         memory_text = self.memory.render(query, now)
 
         prompt_parts = [f"【世界快照】\n{view}", f"【你的記憶】\n{memory_text}"]
+        if self.offscreen_since is not None:
+            gap_hours = (now - self.offscreen_since).total_seconds() / 3600
+            idle_note = (
+                f"從 {self.offscreen_since:%m-%d %H:%M} 到現在"
+                f"（約 {gap_hours:.1f} 小時），你按日常作息生活，沒有大事發生。"
+            )
+            self.memory.remember(idle_note, 1, now)
+            prompt_parts.append(f"【這段時間】\n{idle_note}")
+            self.offscreen_since = None
         if observed:
             prompt_parts.append("【剛才的見聞】\n" + "\n".join(f"- {o}" for o in observed))
         prompt_parts.append("現在決定你的下一步。")
