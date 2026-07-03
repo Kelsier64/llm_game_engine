@@ -24,3 +24,23 @@ class PlausibilityVerdict(BaseModel):
 
     allowed: bool
     reason: str = ""
+
+
+class MemoryWrite(BaseModel):
+    text: str = Field(description="要記住的事，第一人稱")
+    importance: int = Field(ge=1, le=10, description="重要性 1-10")
+
+
+class NpcDecision(BaseModel):
+    """An NPC's decision for its turn."""
+
+    intent: str = Field(description="下一步要做的事，一句自由文字（會交給效果提案器）")
+    new_memories: list[MemoryWrite] = Field(
+        default_factory=list, description="這回合值得記住的事"
+    )
+    plans: list[str] | None = Field(
+        default=None, description="更新後的短期計畫；不需更新時省略"
+    )
+    wake_in_minutes: int = Field(
+        default=30, ge=1, description="做完這件事後，隔多少遊戲分鐘再行動"
+    )

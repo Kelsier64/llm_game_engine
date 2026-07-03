@@ -9,7 +9,9 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from engine.agents.npc import NpcMind, build_decision_agent
 from engine.api import GameEngine
+from engine.core.entity import KIND_CHARACTER
 from engine.core.world import WorldState
 from engine.io.persistence import SaveFile
 from engine.io.scenario import load_scenario
@@ -40,7 +42,18 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
         narrator_model=azure_model("medium"),
         plausibility_model=azure_model("small"),
     )
-    return GameEngine(world, agents, save=save), scenario.player_id
+    engine = GameEngine(world, agents, save=save)
+
+    decision_agent = build_decision_agent(azure_model("small"))
+    for entity in world.entities.values():
+        if entity.kind == KIND_CHARACTER and entity.id != scenario.player_id:
+            engine.attach_npc(NpcMind(entity.id, decision_agent))
+    return engine, scenario.player_id
+
+
+def print_observations(engine: GameEngine, player_id: str) -> None:
+    for line in engine.perception.drain(player_id):
+        print(f"※ {line}")
 
 
 async def play(engine: GameEngine, player_id: str) -> None:
@@ -48,6 +61,9 @@ async def play(engine: GameEngine, player_id: str) -> None:
     print(render_actor_view(engine.world, player_id))
     print("=" * 60)
     print("輸入你想做的任何事。指令:/look 重看環境、/quit 離開。\n")
+
+    await engine.catch_up_npcs()
+    print_observations(engine, player_id)
 
     while True:
         try:
@@ -67,6 +83,8 @@ async def play(engine: GameEngine, player_id: str) -> None:
         if not result.ok:
             for problem in result.problems:
                 print(f"  ({problem})")
+        await engine.catch_up_npcs()  # NPCs live through the time you spent
+        print_observations(engine, player_id)
         print()
 
     print("再見。")
