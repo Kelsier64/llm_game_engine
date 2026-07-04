@@ -8,11 +8,16 @@ isn't here). LLMs never plan paths.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-from engine.core.effects import Effect, MoveTo, Transfer
+from engine.core.effects import Effect, MoveTo, Speak, Transfer
 from engine.core.pathfind import astar
 from engine.core.world import WorldState
+
+# An utterance that is nothing but a bracketed stage direction, e.g.
+# "（向亞拉岡點點頭）" — an action smuggled into speech.
+_STAGE_DIRECTION = re.compile(r"^[（(【\[].*[）)】\]]$", re.DOTALL)
 
 
 @dataclass
@@ -140,6 +145,24 @@ def expand_effects(
                     if not walk_to(fixed.tile):  # walks adjacent if solid
                         continue
                 result.effects.append(fixed)
+            case Speak():
+                utterance = effect.utterance.strip()
+                if not utterance or _STAGE_DIRECTION.fullmatch(utterance):
+                    result.problems.append(
+                        f"speak 只能包含實際說出口的話；「{effect.utterance}」"
+                        "是動作或舞台指示，寫進 summary_note 即可，"
+                        "不說話就不要提案 speak"
+                    )
+                    continue
+                # A dangling target_id would poison the canonical log. If the
+                # addressee isn't a real entity, keep the words but drop the
+                # target (talking to the air, e.g. calling for an absent king).
+                if (
+                    effect.target_id is not None
+                    and effect.target_id not in world.entities
+                ):
+                    effect = effect.model_copy(update={"target_id": None})
+                result.effects.append(effect)
             case _:
                 result.effects.append(effect)
 

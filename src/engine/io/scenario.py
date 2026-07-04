@@ -16,12 +16,25 @@ from engine.core.space import Exit, Landmark, Location, SpaceGraph
 
 
 @dataclass
+class NpcSeed:
+    """Initial mind state for an NPC: standing knowledge and a starting plan.
+
+    Plain data so the io layer needn't depend on the agents layer; the caller
+    turns these into a MemoryStore when building the NPC.
+    """
+
+    long_term: list[str]
+    plans: list[str]
+
+
+@dataclass
 class Scenario:
     name: str
     space: SpaceGraph
     entities: list[Entity]
     start_time: datetime
     player_id: str
+    npc_seeds: dict[str, NpcSeed]
 
 
 def _tile(value: list[int]) -> tuple[int, int]:
@@ -62,6 +75,7 @@ def load_scenario(path: str | Path) -> Scenario:
     space = SpaceGraph(locations=locations)
 
     entities: list[Entity] = []
+    npc_seeds: dict[str, NpcSeed] = {}
     player_id: str | None = None
     for spec in data["entities"]:
         entity = Entity(
@@ -76,6 +90,12 @@ def load_scenario(path: str | Path) -> Scenario:
             container_id=spec.get("container"),
         )
         entities.append(entity)
+        if "mind" in spec:
+            mind = spec["mind"]
+            npc_seeds[entity.id] = NpcSeed(
+                long_term=list(mind.get("long_term", [])),
+                plans=list(mind.get("plans", [])),
+            )
         if "player" in entity.tags:
             if player_id is not None:
                 raise ValueError("scenario has more than one entity tagged 'player'")
@@ -89,4 +109,5 @@ def load_scenario(path: str | Path) -> Scenario:
         entities=entities,
         start_time=datetime.fromisoformat(data["start_time"]),
         player_id=player_id,
+        npc_seeds=npc_seeds,
     )

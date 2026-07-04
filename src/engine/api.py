@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from engine.agents.perception import PerceptionService
 from engine.core.clock import Scheduler
-from engine.core.entity import SYSTEM_ACTOR
+from engine.core.entity import KIND_CHARACTER, SYSTEM_ACTOR
 from engine.core.events import Event
 from engine.core.world import WorldState
 from engine.io.persistence import SaveFile
@@ -61,13 +61,41 @@ class GameEngine:
             self.save.append(event)
         for fn in self._subscribers:
             fn(event)
+        self._wake_listeners(event)
+
+    def _wake_listeners(self, event: Event) -> None:
+        """Speech pulls the listeners' next turns forward to right now.
+
+        Without this, an NPC whose idle timer reaches deep into the future
+        stays silent when spoken to — their perception buffer fills up but
+        their scheduled wake-up never comes due.
+        """
+        listeners: set[str] = set()
+        for effect in event.effects:
+            if effect.type != "speak":
+                continue
+            if effect.target_id is not None:
+                listeners.add(effect.target_id)
+            elif event.location_id is not None:
+                # untargeted speech is heard by everyone in the room
+                listeners.update(
+                    e.id
+                    for e in self.world.entities_at(event.location_id)
+                    if e.kind == KIND_CHARACTER
+                )
+        listeners.discard(event.actor_id)
+        for npc_id in listeners & self.npcs.keys():
+            self.scheduler.schedule(self.world.clock.now, npc_id)
 
     async def submit_intent(
         self, actor_id: str, intent: str, advance_clock: bool = True
     ) -> ResolveResult:
         result = await self.pipeline.resolve(actor_id, intent)
-        if result.ok and result.event is not None:
-            self._publish(result.event)
+        if result.ok:
+            # A plan can be several steps; each committed step is published as
+            # its own event so observers perceive them in order.
+            for event in result.events:
+                self._publish(event)
             if advance_clock:
                 # Time only moves when something happens; instant actions
                 # still cost a minute so the clock can't stall.
@@ -112,14 +140,20 @@ class GameEngine:
             return False
         return npc.location_id != player.location_id
 
-    async def catch_up_npcs(self) -> None:
+    async def catch_up_npcs(self, max_turns: int = 8) -> None:
         """Run every wake-up due at or before the current game time.
 
         NPC actions happen "inside" the time the player's actions consumed,
         so they never advance the global clock. NPCs away from the player run
         in schedule mode: no LLM call, they just note the passage of time —
         that's the cost valve that lets a big world stay affordable.
+
+        `max_turns` caps LLM turns per catch-up: reactive wake-ups let NPCs
+        answer each other within the same instant, and without a cap a lively
+        conversation would never yield control (or budget) back to the player.
+        Leftover due wake-ups simply run on the next catch-up.
         """
+        turns = 0
         while True:
             head = self.scheduler.pop_next()
             if head is None:
@@ -152,3 +186,6 @@ class GameEngine:
             self.scheduler.schedule(
                 self.world.clock.now + timedelta(minutes=minutes), key
             )
+            turns += 1
+            if turns >= max_turns:
+                return

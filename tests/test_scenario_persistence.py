@@ -19,6 +19,14 @@ def test_load_demo_scenario():
     assert bread.container_id == "hunter"
 
 
+def test_scenario_seeds_npc_minds():
+    scenario = load_scenario(DEMO)
+    seed = scenario.npc_seeds["hunter"]
+    assert any("狩獵" in mem for mem in seed.long_term)
+    assert seed.plans  # the hunter starts with a plan, not a blank slate
+    assert "hero" not in scenario.npc_seeds  # the player has no seeded mind
+
+
 def test_scenario_world_replays_through_savefile(tmp_path):
     scenario = load_scenario(DEMO)
     world = WorldState.genesis(scenario.space, scenario.entities, scenario.start_time)

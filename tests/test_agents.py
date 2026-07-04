@@ -162,3 +162,50 @@ async def test_catch_up_runs_due_npcs(world: WorldState):
 
     await engine.catch_up_npcs()  # next wake is in the future → no action
     assert len(engine.scheduler) == 1
+
+
+async def test_speech_wakes_listening_npc(world: WorldState):
+    add_npc(world, "hunter", "forest")
+    idle = {
+        "effects": [
+            {"type": "move_to", "entity_id": "hunter", "location_id": "forest", "tile": [3, 6]}
+        ],
+        "summary_note": "老獵人挪了挪位置。",
+        "duration_minutes": 1,
+    }
+    greet = {
+        "effects": [
+            {
+                "type": "speak",
+                "entity_id": "hero",
+                "utterance": "你好，老人家。",
+                "target_id": "hunter",
+            }
+        ],
+        "summary_note": "亞拉岡向老獵人打招呼。",
+        "duration_minutes": 1,
+    }
+    reply = {
+        "effects": [
+            {
+                "type": "speak",
+                "entity_id": "hunter",
+                "utterance": "你好，年輕人。",
+                "target_id": "hero",
+            }
+        ],
+        "summary_note": "老獵人抬起頭回了話。",
+        "duration_minutes": 1,
+    }
+    engine = GameEngine(world, make_agents(proposer_stub(idle, greet, reply)))
+    decision_model = TestModel(
+        custom_output_args={"intent": "做點什麼", "wake_in_minutes": 120}
+    )
+    engine.attach_npc(NpcMind("hunter", Agent(decision_model, output_type=NpcDecision)))
+
+    await engine.catch_up_npcs()  # initial turn: next natural wake is ~2h away
+    await engine.submit_intent("hero", "跟老人打招呼")
+    await engine.catch_up_npcs()  # being spoken to pulls his turn forward
+
+    heard = engine.perception.drain("hero")
+    assert any("你好，年輕人" in line for line in heard)

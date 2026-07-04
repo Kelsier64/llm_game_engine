@@ -10,6 +10,7 @@ import asyncio
 from pathlib import Path
 
 from engine.agents.director import Director, build_director_agent
+from engine.agents.memory import MemoryStore
 from engine.agents.npc import NpcMind, build_decision_agent
 from engine.api import GameEngine
 from engine.core.entity import KIND_CHARACTER
@@ -48,7 +49,13 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
     decision_agent = build_decision_agent(azure_model("small"))
     for entity in world.entities.values():
         if entity.kind == KIND_CHARACTER and entity.id != scenario.player_id:
-            engine.attach_npc(NpcMind(entity.id, decision_agent))
+            seed = scenario.npc_seeds.get(entity.id)
+            memory = (
+                MemoryStore(long_term=seed.long_term, short_term=seed.plans)
+                if seed
+                else None
+            )
+            engine.attach_npc(NpcMind(entity.id, decision_agent, memory))
     engine.attach_director(Director(build_director_agent(azure_model("large"))))
     return engine, scenario.player_id
 

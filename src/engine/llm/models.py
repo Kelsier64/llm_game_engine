@@ -31,7 +31,12 @@ def azure_model(tier: Tier) -> OpenAIChatModel:
         or os.getenv("AZURE_DEPLOYMENT_MEDIUM")
         or "gpt-4o"
     )
+    api_version = os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21")
     return OpenAIChatModel(
         deployment,
-        provider=AzureProvider(azure_endpoint=endpoint, api_key=api_key),
+        provider=AzureProvider(
+            azure_endpoint=endpoint,
+            api_key=api_key,
+            api_version=api_version,
+        ),
     )

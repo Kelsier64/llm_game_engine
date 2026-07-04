@@ -56,3 +56,29 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
         lines.append(f"你的狀態：{props}")
 
     return "\n".join(lines)
+
+
+def render_recent_events(world: WorldState, actor_id: str, limit: int = 6) -> str:
+    """The last few observable events at the actor's location, oldest first.
+
+    This is the conversational context: without it the proposer reads every
+    utterance in a vacuum and mistakes an answer for a question.
+    """
+    actor = world.get(actor_id)
+    if actor.location_id is None:
+        return ""
+
+    rendered: list[str] = []
+    for event in world.log.at_location(actor.location_id):
+        parts: list[str] = []
+        if event.note:
+            parts.append(f"[{event.game_time:%m-%d %H:%M}] {event.note}")
+        for effect in event.effects:
+            if effect.type == "speak":
+                speaker = world.entities.get(effect.entity_id)
+                name = speaker.name if speaker else effect.entity_id
+                me = "（你）" if effect.entity_id == actor_id else ""
+                parts.append(f"{name}{me}說:「{effect.utterance}」")
+        if parts:
+            rendered.append("\n".join(parts))
+    return "\n".join(rendered[-limit:])

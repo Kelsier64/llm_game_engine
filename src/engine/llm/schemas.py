@@ -7,15 +7,27 @@ from pydantic import BaseModel, Field
 from engine.core.effects import Effect
 
 
-class Proposal(BaseModel):
-    """The proposer's structured answer to a free-text intent."""
+class PlannedStep(BaseModel):
+    """One atomic action within a plan; committed as its own event."""
 
     effects: list[Effect]
     summary_note: str = Field(
-        description="第三人稱一句話，描述這個行動的客觀事實（給旁觀者與日誌）"
+        description="第三人稱一句話，描述這一步的客觀事實（給旁觀者與日誌）"
     )
     duration_minutes: int = Field(
-        default=0, ge=0, description="行動花費的遊戲分鐘數；立即動作為 0"
+        default=0, ge=0, description="這一步花費的遊戲分鐘數；立即動作為 0"
+    )
+
+
+class Proposal(BaseModel):
+    """The proposer's plan for a free-text intent: one or more ordered steps.
+
+    A simple intent is a single step; a chained request ("撿劍，走到城堡，放到桌上")
+    becomes several steps executed in order, each its own event.
+    """
+
+    steps: list[PlannedStep] = Field(
+        min_length=1, description="依序執行的行動步驟，至少一步"
     )
 
 

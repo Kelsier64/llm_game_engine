@@ -46,6 +46,20 @@ class WorldState:
 
     # ------------------------------------------------------------- lifecycle
 
+    def fork(self) -> WorldState:
+        """A throwaway copy for planning: the same (immutable) space, deep-copied
+        entities, the clock at the current time, and an empty log.
+
+        Committing to a fork threads state across a multi-step plan so each step
+        is validated against the result of the previous ones — without touching
+        the canonical log until the whole plan is known to succeed.
+        """
+        twin = WorldState(self.space, self.clock.now)
+        twin.entities = {
+            eid: entity.model_copy(deep=True) for eid, entity in self.entities.items()
+        }
+        return twin
+
     @classmethod
     def genesis(
         cls, space: SpaceGraph, entities: Iterable[Entity], start_time: datetime
