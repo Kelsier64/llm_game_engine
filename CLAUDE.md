@@ -36,10 +36,6 @@ Three subagents in `.claude/agents/`; launch via the Agent tool with the
 matching `subagent_type`. None of them modifies engine code — fixes always
 land in the main thread.
 
-- **scenario-designer** — authors new scenario YAMLs from a theme or
-  feature-coverage request, validates them offline (loader + geometry +
-  pathing, no API key), and returns a design brief with a suggested
-  playtest plan. Use for "design a scenario / level about X".
 - **player** — experience feedback. Plays a scenario adaptively in several
   play styles (explorer, thief, chaos agent...) against the live model and
   returns rubric scores, ranked experience improvements, and a symptom
