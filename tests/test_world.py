@@ -19,6 +19,25 @@ def test_genesis_populates_entities(world: WorldState):
     assert world.log.events[0].actor_id == "$system"
 
 
+def test_set_prop_description_persists_and_replays(world: WorldState, space, start_time):
+    world.commit(
+        "hero",
+        [
+            SetProp(
+                entity_id="hero",
+                key="wet",
+                value=True,
+                description="soaked through; fire won't catch on him",
+            )
+        ],
+    )
+    assert world.get("hero").prop_meta["wet"] == (
+        "soaked through; fire won't catch on him"
+    )
+    replayed = WorldState.replay(world.space, world.log.events, start_time)
+    assert replayed.snapshot() == world.snapshot()
+
+
 def test_pickup_and_drop(world: WorldState):
     world.commit("hero", [Transfer(entity_id="sword", to_container_id="hero")])
     sword = world.get("sword")

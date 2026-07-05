@@ -106,6 +106,7 @@ props are all entities.
 |---|---|
 | `id`, `kind`, `name`, `description`, `tags` | identity (`kind` ∈ `character` / `item` / `prop`) |
 | `props: dict[str, str\|int\|float\|bool]` | all mutable state (hp, coins, `locked`, `dead`, …) |
+| `prop_meta: dict[str, str]` | one-line meaning per novel prop key (written via `SetProp.description`), so emergent state stays interpretable after its event scrolls out of context |
 | `location_id` + `tile` | placed in the world, **or** |
 | `container_id` | inside another entity — never both (placement exclusivity) |
 
@@ -145,6 +146,17 @@ additionally pass a small-model review in the pipeline that judges both
 plausibility and *bookkeeping*: any state change the description or note
 claims but no effect performs (`unbacked_claims`) rejects the plan — the
 "ghost success" guard.
+
+**Contested acts get a referee.** A step that harms or restrains another
+present, living, unrestrained character (negative `modify_num`, or
+`set_prop(immobilized/bound, true)` — deterministic trigger, so friendly
+acts cost nothing) is adjudicated by the contest agent before commit:
+`lands` (full effect), `partial` (numeric harm halved, restraints fail),
+or `avoided` (mechanical toll stripped; the attempt still commits as an
+event). The referee's note replaces the step note so the log states the
+true outcome. This is a reflex-level ruling only — the defender's
+considered response happens on their own reactively-woken turn. Helpless
+targets (dead, bound, absent) get no ruling: the act simply lands.
 
 Conventions (enforced by prompt, not schema): money and countables are
 numeric props adjusted on both sides with `modify_num` (never move a purse);
@@ -206,6 +218,7 @@ intent ──► render view + recent events (view.py)
        ──► _plan(): dry-run on world.fork()
        │      per step: expand_effects() guards ──reject──┐
        │                custom plausibility + claims audit ──reject──┤
+       │                contest referee (hostile acts) ─ adjudicates │
        │                fork.commit() (ApplyError) ──reject──┤
        │                                                    │
        │   any rejection: whole plan discarded, problems ───┘
@@ -278,8 +291,9 @@ multi-turn conversation coherent.
   (plausibility review, routine NPC ticks).
 - **`schemas.py`** — structured outputs: `Proposal` / `PlannedStep`,
   `PlausibilityVerdict` (`allowed` + `reason` + `unbacked_claims`),
-  `NpcDecision` (`intent`, `new_memories: [MemoryWrite]`, optional `plans`,
-  `wake_in_minutes`).
+  `ContestVerdict` (`outcome: lands|partial|avoided` + replacement `note` +
+  `reason`), `NpcDecision` (`intent`, `new_memories: [MemoryWrite]`,
+  optional `plans`, `wake_in_minutes`).
 - **`prompts.py`** — all instructions, in English:
   - `PROPOSER_INSTRUCTIONS` — effect-usage conventions (single `move_to`,
     money via double `modify_num`, unlock requires held key, no stage
@@ -294,6 +308,9 @@ multi-turn conversation coherent.
     physics violations / conjuring / affecting the absent; allow reasonable
     creativity) and the bookkeeping audit (list claimed-but-unbacked state
     changes; attempts need no backing).
+  - `CONTEST_INSTRUCTIONS` — referee for hostile acts: weigh awareness,
+    condition and situation; unaware/helpless defenders take it in full;
+    rewrite the log note with the true outcome. Reflex ruling only.
   - `DIRECTOR_INSTRUCTIONS` — ambient-event injection rules (see below).
 
 Note: this pydantic-ai version uses `Agent(retries=N)`; there is no

@@ -227,7 +227,10 @@ class WorldState:
                     entity.location_id = effect.location_id
                     entity.tile = effect.tile
             case SetProp():
-                self.entities[effect.entity_id].props[effect.key] = effect.value
+                entity = self.entities[effect.entity_id]
+                entity.props[effect.key] = effect.value
+                if effect.description:
+                    entity.prop_meta[effect.key] = effect.description
             case ModifyNum():
                 entity = self.entities[effect.entity_id]
                 value = float(entity.props.get(effect.key, 0)) + effect.delta

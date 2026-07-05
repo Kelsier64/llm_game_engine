@@ -7,7 +7,7 @@ from pydantic_ai.models.test import TestModel
 
 from engine.core import Speak, WorldState
 from engine.llm.prompts import PROPOSER_INSTRUCTIONS
-from engine.llm.schemas import PlausibilityVerdict, Proposal
+from engine.llm.schemas import ContestVerdict, PlausibilityVerdict, Proposal
 from engine.resolve.pipeline import AgentSet, ResolvePipeline
 from engine.resolve.view import render_recent_events
 
@@ -18,6 +18,8 @@ def make_agents(
     allowed: bool = True,
     reason: str = "",
     unbacked: list[str] | None = None,
+    contest_outcome: str = "lands",
+    contest_note: str = "",
 ) -> AgentSet:
     return AgentSet(
         proposer=Agent(
@@ -33,6 +35,16 @@ def make_agents(
                 }
             ),
             output_type=PlausibilityVerdict,
+        ),
+        contest=Agent(
+            TestModel(
+                custom_output_args={
+                    "outcome": contest_outcome,
+                    "note": contest_note,
+                    "reason": "",
+                }
+            ),
+            output_type=ContestVerdict,
         ),
     )
 
@@ -554,6 +566,125 @@ async def test_custom_rejected_by_plausibility(world: WorldState):
     assert not result.ok
     assert any("plausibility" in p for p in result.problems)
     assert len(world.log.events) == 1  # nothing was committed
+
+
+def _spawn_defender(world: WorldState, props: dict | None = None) -> None:
+    from engine.core import CreateEntity, Entity
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc",
+                    kind="character",
+                    name="老獵人",
+                    location_id="forest",
+                    tile=(3, 7),
+                    props=props or {"hp": 10},
+                )
+            )
+        ],
+    )
+
+
+CONTEST_ATTACK = {
+    "effects": [
+        {
+            "type": "custom",
+            "description": "亞拉岡揮劍砍向老獵人。",
+            "entity_ids": ["hero", "npc"],
+        },
+        {"type": "modify_num", "entity_id": "npc", "key": "hp", "delta": -8, "minimum": 0},
+    ],
+    "summary_note": "亞拉岡朝老獵人揮劍。",
+    "duration_minutes": 1,
+}
+
+
+async def test_contest_partial_halves_damage_and_rewrites_note(world: WorldState):
+    _spawn_defender(world)
+    agents = make_agents(
+        proposer_stub(CONTEST_ATTACK),
+        contest_outcome="partial",
+        contest_note="The hunter twists aside; the blade only grazes his shoulder.",
+    )
+    result = await ResolvePipeline(world, agents).resolve("hero", "砍他")
+
+    assert result.ok
+    assert world.get("npc").props["hp"] == 6.0  # -8 halved to -4
+    assert "grazes" in result.event.note  # referee note replaced the step note
+
+
+async def test_contest_avoided_strips_the_toll_but_keeps_the_attempt(
+    world: WorldState,
+):
+    _spawn_defender(world)
+    agents = make_agents(
+        proposer_stub(CONTEST_ATTACK),
+        contest_outcome="avoided",
+        contest_note="The hunter leaps back and the swing cuts only air.",
+    )
+    result = await ResolvePipeline(world, agents).resolve("hero", "砍他")
+
+    assert result.ok  # the attempt is still a committed event
+    assert world.get("npc").props["hp"] == 10  # untouched
+    assert all(e.type != "modify_num" for e in result.event.effects)
+    assert any(e.type == "custom" for e in result.event.effects)
+    assert "cuts only air" in result.event.note
+
+
+async def test_bound_defender_gets_no_contest(world: WorldState):
+    # A helpless target can't dodge: the referee is never consulted (the stub
+    # would rule "avoided" if it were) and the blow lands in full.
+    _spawn_defender(world, props={"hp": 10, "bound": True})
+    agents = make_agents(proposer_stub(CONTEST_ATTACK), contest_outcome="avoided")
+    result = await ResolvePipeline(world, agents).resolve("hero", "砍他")
+
+    assert result.ok
+    assert world.get("npc").props["hp"] == 2.0  # full -8
+
+
+async def test_friendly_effects_are_not_contested(world: WorldState):
+    # Positive deltas aren't a contest: the "avoided" stub would strip them
+    # if the referee were consulted.
+    _spawn_defender(world)
+    heal = {
+        "effects": [
+            {"type": "modify_num", "entity_id": "npc", "key": "hp", "delta": 5}
+        ],
+        "summary_note": "亞拉岡替老獵人包紮。",
+        "duration_minutes": 5,
+    }
+    agents = make_agents(proposer_stub(heal), contest_outcome="avoided")
+    result = await ResolvePipeline(world, agents).resolve("hero", "幫他包紮")
+
+    assert result.ok
+    assert world.get("npc").props["hp"] == 15
+
+
+async def test_speaking_with_anothers_voice_is_rejected(world: WorldState):
+    # An actor's plan may not commit a speak under someone else's entity_id —
+    # otherwise an NPC could put words in the player's mouth (real playtest
+    # finding: the room then perceives the player saying things they never said).
+    _spawn_defender(world)
+    ventriloquism = {
+        "effects": [
+            {
+                "type": "speak",
+                "entity_id": "npc",
+                "utterance": "我認輸了。",
+                "target_id": "hero",
+            }
+        ],
+        "summary_note": "老獵人認輸。",
+        "duration_minutes": 0,
+    }
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(ventriloquism)))
+    result = await pipeline.resolve("hero", "逼他認輸")
+
+    assert not result.ok
+    assert any("cannot script" in p for p in result.problems)
 
 
 async def test_looting_a_corpse_is_allowed(world: WorldState):

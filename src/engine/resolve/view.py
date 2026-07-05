@@ -69,7 +69,10 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
         lines.append("You are carrying nothing.")
 
     if actor.props:
-        props = ", ".join(f"{k}={v}" for k, v in sorted(actor.props.items()))
+        props = ", ".join(
+            f"{k}={v}" + (f" ({actor.prop_meta[k]})" if k in actor.prop_meta else "")
+            for k, v in sorted(actor.props.items())
+        )
         lines.append(f"Your status: {props}")
 
     return "\n".join(lines)

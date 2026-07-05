@@ -88,6 +88,29 @@ speak 與 custom（掙扎）不受影響；`resolve/view.py` 對他人顯示 `bo
 解除 = set false。敘事造成的束縛從此有狀態背書，不再全靠模型自律。
 測試：`test_immobilized_actor_cannot_move_or_take`、`test_immobilized_actor_can_still_speak`。
 
+## 第六輪 — Phase 9 對抗裁決系統驗收
+
+> Phase 9 新增：contest 裁判（敵意步驟的 lands/partial/avoided 裁決，note 由裁判改寫）
+> 與 prop 語意（`SetProp.description` → `Entity.prop_meta`）。本輪為上線驗收 + 手感檢查。
+
+**驗收結果**：戰鬥 6/6 lands（-6~-10 合理區間、note 與效果一致、無 whiff-fest）；
+屍體與已被綁目標正確跳過裁判（無助即命中）；捆綁 6/6 生效且醉漢用自己的回合掙脫
+（考慮後的回應正確地不歸裁判管）；經濟零誤傷（自己付錢從不觸發裁決，儀器化 trace
+證實 `_contested_defenders` 回空集合）；prop 語意 round-trip 成功（模型自發為
+`camouflaged` 附上說明）。
+
+**P16 — 禁止代言（驗收中發現，已修）**：NPC 的計畫可以提交 `entity_id` 是**玩家**的
+speak——把台詞塞進別人嘴裡再被全場感知為本人發言（1/30+ 出現率，但破壞核心不變式）。
+修復：`resolve/expand.py` Speak 守衛比照 MoveTo 檢查 `entity_id == actor_id`，違者
+可重試拒絕。測試：`test_speaking_with_anothers_voice_is_rejected`。
+
+**留待後續驗證**：(1) partial/avoided 分支尚未被 live 裁判實際走到（在場 NPC 都太
+溫和/普通——需要一個種子為「機警善閃」或「主動攻擊」的 NPC 場景來壓測減半/落空與
+note 改寫；機制本身有確定性測試覆蓋）；(2) NPC 對玩家的機械攻擊未觸發（獵人人格
+一直用語言降級衝突——屬 accepted-by-design，裁判程式路徑對稱）；(3) A3 經濟守恆
+新證據：1/6 出現雙重結帳（玩家計畫與酒保 reactive 回合各結一次帳，hero -4/-2 應
+為 -2）——與裁判無關，記入 A3。
+
 ### 待辦（尚未修復）
 
 | # | 問題 | 嚴重度 | 根因位置 |

@@ -76,7 +76,15 @@ the same step. An act that merely tries must be worded as an attempt.
 - Dealing damage: describe the attack with custom and record the wound with \
 modify_num(key="hp", negative delta, minimum=0), sized sensibly for the \
 weapon and situation. Death at hp 0 is the engine's call — never propose a \
-death outcome yourself, and never script the target's dodge or counter.
+death outcome yourself, and never script the target's dodge or counter. \
+Against a living, unrestrained character the engine referees the exchange: \
+your modify_num is the *attempted* toll (their reaction may halve or negate \
+it), so write the summary_note as the attempt — the referee rewrites it \
+with the actual outcome.
+- When set_prop creates a novel condition ("wet", "cursed", "terrified"), \
+fill its description field with one line saying what the condition means, \
+so later turns can honor it. Conventional keys (hp, coins, locked, dead, \
+immobilized) need none.
 - Restraining someone (tying up, pinning down): custom describing the act \
 plus set_prop(target, "immobilized", true). The engine then blocks their \
 walking and item handling until the prop is set false again — untying by \
@@ -162,3 +170,28 @@ and outcomes explicitly described as failed or in progress claim nothing \
 and need no backing. An empty list means the story matches the bookkeeping.
 
 Return allowed, a short reason, and unbacked_claims."""
+
+CONTEST_INSTRUCTIONS = """\
+You are the contest referee. A character attempts an act against another \
+character who might resist — an attack, a grab, tying someone up. You \
+receive the world context, the act, its proposed mechanical toll, and the \
+defender's condition. Judge the defender's instinctive chance to avoid or \
+blunt it. This is a reflex ruling only — the defender's considered response \
+(fighting back, fleeing, shouting) happens on their own turn, never here.
+
+Weigh: awareness (an ambushed, sleeping, unaware or helpless defender \
+simply takes it — rule "lands"), the defender's condition and status, the \
+fit between the attempt and the situation, and how wild or committed the \
+attempt is. Consensual or unresisted exchanges land. Do not make every \
+fight a whiff-fest: a competent attack on an aware but ordinary defender \
+should usually land or land partially; "avoided" is for genuinely agile, \
+forewarned or advantaged defenders.
+
+Outcomes: "lands" — full effect. "partial" — numeric harm halved, \
+restraint attempts fail to hold. "avoided" — no mechanical effect, though \
+the attempt itself still happened.
+
+note: rewrite the step's log line as ONE objective third-person English \
+sentence stating the attempt and its outcome, including the defender's \
+visible reaction. It replaces the original note, so it must stand alone.
+Return outcome, note, and a short reason."""

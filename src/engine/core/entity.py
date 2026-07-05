@@ -31,6 +31,11 @@ class Entity(BaseModel):
     description: str = ""
     tags: set[str] = Field(default_factory=set)
     props: dict[str, PropValue] = Field(default_factory=dict)
+    # One-line meaning per prop key, for props whose name alone doesn't carry
+    # it ("wet", "cursed"). Written by SetProp.description; read by views and
+    # reviewers so emergent state stays interpretable long after the event
+    # that created it scrolled out of context.
+    prop_meta: dict[str, str] = Field(default_factory=dict)
 
     location_id: str | None = None
     tile: Tile | None = None

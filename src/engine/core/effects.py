@@ -37,10 +37,15 @@ class Transfer(BaseModel):
 
 
 class SetProp(BaseModel):
+    """Set one prop. For a novel condition whose key alone doesn't carry its
+    meaning ("wet", "cursed"), `description` records what it means — stored
+    on the entity's prop_meta so later turns can still interpret it."""
+
     type: Literal["set_prop"] = "set_prop"
     entity_id: str
     key: str
     value: PropValue
+    description: str | None = None
 
 
 class ModifyNum(BaseModel):

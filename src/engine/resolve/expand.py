@@ -189,6 +189,20 @@ def expand_effects(
                         continue
                 result.effects.append(fixed)
             case Speak():
+                # Nobody speaks with another's voice: an actor's plan can
+                # only put words in the actor's own mouth. Without this, an
+                # NPC's step could commit a speak under the *player's*
+                # entity_id and the room would perceive it as the player
+                # talking (real playtest finding).
+                if effect.entity_id != actor_id:
+                    speaker = world.entities.get(effect.entity_id)
+                    name = speaker.name if speaker else effect.entity_id
+                    result.problems.append(
+                        f"only {actor.name} speaks on their own turn; you "
+                        f"cannot script {name}'s words — if you expect a "
+                        "reply, end the step and let them answer themselves"
+                    )
+                    continue
                 utterance = effect.utterance.strip()
                 if not utterance or _STAGE_DIRECTION.fullmatch(utterance):
                     result.problems.append(

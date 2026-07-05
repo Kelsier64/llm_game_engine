@@ -14,16 +14,26 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from engine.core.effects import Custom, Effect, Speak
+from engine.core.entity import KIND_CHARACTER, Entity
 from engine.core.events import Event
 from engine.core.world import ApplyError, WorldState
 from engine.llm.prompts import (
+    CONTEST_INSTRUCTIONS,
     NARRATOR_INSTRUCTIONS,
     PLAUSIBILITY_INSTRUCTIONS,
     PROPOSER_INSTRUCTIONS,
 )
-from engine.llm.schemas import PlannedStep, PlausibilityVerdict, Proposal
+from engine.llm.schemas import (
+    ContestVerdict,
+    PlannedStep,
+    PlausibilityVerdict,
+    Proposal,
+)
 from engine.resolve.expand import expand_effects
 from engine.resolve.view import render_actor_view, render_recent_events
+
+
+_RESTRAINT_KEYS = ("immobilized", "bound")
 
 
 @dataclass
@@ -31,12 +41,14 @@ class AgentSet:
     proposer: Agent[None, Proposal]
     narrator: Agent[None, str]
     plausibility: Agent[None, PlausibilityVerdict]
+    contest: Agent[None, ContestVerdict]
 
 
 def build_agents(
     proposer_model: Model,
     narrator_model: Model | None = None,
     plausibility_model: Model | None = None,
+    contest_model: Model | None = None,
 ) -> AgentSet:
     return AgentSet(
         proposer=Agent(
@@ -57,7 +69,72 @@ def build_agents(
             output_type=PlausibilityVerdict,
             instructions=PLAUSIBILITY_INSTRUCTIONS,
         ),
+        contest=Agent(
+            contest_model or plausibility_model or proposer_model,
+            output_type=ContestVerdict,
+            instructions=CONTEST_INSTRUCTIONS,
+        ),
     )
+
+
+def _is_hostile(effect: Effect, defenders: set[str]) -> bool:
+    """A mechanical toll on a defender: harm, or a restraint taking hold."""
+    if effect.type == "modify_num":
+        return effect.entity_id in defenders and effect.delta < 0
+    if effect.type == "set_prop":
+        return (
+            effect.entity_id in defenders
+            and effect.key in _RESTRAINT_KEYS
+            and bool(effect.value)
+        )
+    return False
+
+
+def _contested_defenders(
+    world: WorldState, actor_id: str, effects: list[Effect]
+) -> set[str]:
+    """Present, living, unrestrained characters the step tries to harm or
+    restrain. They get a referee ruling; corpses, the already-bound and the
+    absent don't (an attack on a helpless target simply lands)."""
+    actor = world.get(actor_id)
+    targeted: set[str] = set()
+    for e in effects:
+        if e.type == "modify_num" and e.delta < 0 and e.entity_id != actor_id:
+            targeted.add(e.entity_id)
+        elif (
+            e.type == "set_prop"
+            and e.entity_id != actor_id
+            and e.key in _RESTRAINT_KEYS
+            and bool(e.value)
+        ):
+            targeted.add(e.entity_id)
+    defenders: set[str] = set()
+    for target_id in targeted:
+        target = world.entities.get(target_id)
+        if target is None or target.kind != KIND_CHARACTER:
+            continue
+        if target.props.get("dead") or any(
+            target.props.get(k) for k in _RESTRAINT_KEYS
+        ):
+            continue
+        if target.location_id != actor.location_id:
+            continue
+        defenders.add(target_id)
+    return defenders
+
+
+def _describe_defender(entity: Entity) -> str:
+    bits = [f"{entity.name} (id: {entity.id})"]
+    if entity.description:
+        bits.append(entity.description)
+    if entity.props:
+        props = ", ".join(
+            f"{k}={v}"
+            + (f" ({entity.prop_meta[k]})" if k in entity.prop_meta else "")
+            for k, v in sorted(entity.props.items())
+        )
+        bits.append(f"status: {props}")
+    return "- " + " — ".join(bits)
 
 
 @dataclass
@@ -192,11 +269,18 @@ class ResolvePipeline:
             if verdict_problem:
                 return [], [verdict_problem]
 
+            effects, note = expansion.effects, step.summary_note
+            defenders = _contested_defenders(fork, actor_id, effects)
+            if defenders:
+                effects, note = await self._contest_step(
+                    actor_id, fork, effects, note, defenders
+                )
+
             try:
                 fork.commit(
                     actor_id,
-                    expansion.effects,
-                    note=step.summary_note,
+                    effects,
+                    note=note,
                     location_id=expansion.final_location_id,
                 )
             except ApplyError as e:
@@ -204,8 +288,8 @@ class ResolvePipeline:
 
             ready.append(
                 _ReadyStep(
-                    effects=expansion.effects,
-                    note=step.summary_note,
+                    effects=effects,
+                    note=note,
                     location_id=expansion.final_location_id,
                     duration_minutes=step.duration_minutes,
                 )
@@ -248,6 +332,52 @@ class ResolvePipeline:
                 "description and note as a mere attempt"
             )
         return None
+
+    async def _contest_step(
+        self,
+        actor_id: str,
+        world: WorldState,
+        effects: list[Effect],
+        note: str,
+        defenders: set[str],
+    ) -> tuple[list[Effect], str]:
+        """Referee a contested act (attack, grab, restraint attempt).
+
+        A reflex-level ruling on whether the act connects: "lands" keeps the
+        proposed effects, "partial" halves numeric harm (restraints fail),
+        "avoided" strips the mechanical toll — the attempt itself still
+        commits as an event either way, and the referee's note replaces the
+        step note so the log always states the true outcome. The defender's
+        considered response stays on their own (reactively woken) turn.
+        """
+        actor = world.get(actor_id)
+        acts = [e.description for e in effects if isinstance(e, Custom)] or [note]
+        toll = "\n".join(
+            f"- {e.model_dump_json()}"
+            for e in effects
+            if _is_hostile(e, defenders)
+        )
+        prompt = (
+            f"[World context]\n{render_actor_view(world, actor_id)}\n\n"
+            f"[The contested act by {actor.name}]\n"
+            + "\n".join(f"- {a}" for a in acts)
+            + f"\n\n[Proposed mechanical toll]\n{toll}\n\n"
+            + "[Defender(s)]\n"
+            + "\n".join(_describe_defender(world.get(d)) for d in sorted(defenders))
+        )
+        verdict = (await self.agents.contest.run(prompt)).output
+        if verdict.outcome != "lands":
+            kept: list[Effect] = []
+            for e in effects:
+                if not _is_hostile(e, defenders):
+                    kept.append(e)
+                elif verdict.outcome == "partial" and e.type == "modify_num":
+                    kept.append(e.model_copy(update={"delta": e.delta * 0.5}))
+                # "avoided" tolls — and failed restraints on "partial" — drop
+            effects = kept
+        if verdict.note.strip():
+            note = verdict.note.strip()
+        return effects, note
 
     async def _narrate_success(
         self,

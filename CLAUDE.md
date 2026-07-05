@@ -86,9 +86,13 @@ lower the frequency. Rejected proposals loop back with reasons, so
    step plan**, one independent event per step.
 3. `_plan()` dry-runs each step on `world.fork()` (a throwaway copy):
    `expand.py` expands movement (A*) + deterministic guards → Custom effects
-   pass a small-model plausibility review → fork commits thread state
-   between steps. Any failing step rejects the whole plan for retry; the
-   canonical log stays clean (all-or-nothing).
+   pass a small-model plausibility + bookkeeping review → hostile steps
+   (negative modify_num / restraint set_prop on a present, living,
+   unrestrained character) get a contest-referee ruling (lands / partial /
+   avoided; the referee's note replaces the step note) → fork commits
+   thread state between steps. Any failing step rejects the whole plan for
+   retry; the canonical log stays clean (all-or-nothing). An "avoided"
+   contest is not a rejection — the attempt commits with its toll stripped.
 4. Only when everything passes does each step commit to the real world;
    `api.py` publishes event by event.
 5. The narrator gets only the summary_notes; its prompt forbids adding facts
@@ -169,6 +173,9 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
 - Money/countable resources are numeric props; trades adjust both sides with
   `modify_num` (never move a whole purse); consumables get `destroy` when
   used up. These are prompt conventions, not hard guarantees.
+- Novel props ("wet", "cursed") should carry `SetProp.description` — stored
+  in `Entity.prop_meta`, rendered in views, and read by the reviewers — so
+  emergent state keeps its meaning after the creating event scrolls away.
 - Scenarios: `demo.yaml` (forest combat), `tavern.yaml` (multi-NPC ensemble +
   trade), `manor.yaml` (container exploration + unlocking). Playtest history
   and fix log: `docs/playtest_report.md`.

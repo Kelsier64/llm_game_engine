@@ -43,6 +43,7 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
         proposer_model=azure_model("medium"),
         narrator_model=azure_model("medium"),
         plausibility_model=azure_model("small"),
+        contest_model=azure_model("small"),
     )
     engine = GameEngine(world, agents, save=save, player_id=scenario.player_id)
 

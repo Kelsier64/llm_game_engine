@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from engine.core.effects import Effect
@@ -57,6 +59,30 @@ class PlausibilityVerdict(BaseModel):
             "matches the bookkeeping"
         ),
     )
+
+
+class ContestVerdict(BaseModel):
+    """Referee ruling on a contested act (attack, grab, restraint attempt).
+
+    A reflex-level adjudication of whether the act connects — the defender's
+    considered response still comes on their own (reactively woken) turn.
+    """
+
+    outcome: Literal["lands", "partial", "avoided"] = Field(
+        description=(
+            '"lands" (full effect), "partial" (numeric harm halved, restraints '
+            'fail to hold), or "avoided" (no mechanical effect; the attempt '
+            "still happened)"
+        )
+    )
+    note: str = Field(
+        description=(
+            "One objective third-person English sentence stating the attempt "
+            "and its outcome, including the defender's visible reaction; it "
+            "replaces the step's log note"
+        )
+    )
+    reason: str = ""
 
 
 class MemoryWrite(BaseModel):
