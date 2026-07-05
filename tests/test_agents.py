@@ -8,7 +8,7 @@ from pydantic_ai.models.test import TestModel
 from engine.agents.memory import MemoryStore
 from engine.agents.npc import NpcMind
 from engine.api import GameEngine
-from engine.core import CreateEntity, Entity, SetProp, Speak, WorldState
+from engine.core import CreateEntity, Entity, MoveTo, SetProp, Speak, WorldState
 from engine.llm.schemas import NpcDecision
 
 from tests.test_pipeline import make_agents, proposer_stub
@@ -53,6 +53,29 @@ def test_perception_routes_by_location(world: WorldState):
     assert engine.perception.drain("hunter") == []  # drain clears
 
 
+def test_departure_is_announced_at_origin(world: WorldState):
+    # A cross-location move's event happens at the destination; without an
+    # explicit announcement, bystanders at the origin never learn the actor
+    # left — the player then talks to someone who isn't there anymore.
+    from engine.core import MoveTo
+
+    add_npc(world, "hunter", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})))
+
+    event = world.commit(
+        "hero",
+        [MoveTo(entity_id="hero", location_id="castle", tile=(0, 5))],
+        note="亞拉岡穿過城門進入石堡。",
+        location_id="castle",
+    )
+    engine.perception.on_event(event)
+
+    hunter_sees = engine.perception.drain("hunter")
+    assert any("left" in line and "石堡" in line for line in hunter_sees)
+    # the destination-side note itself is not visible from the forest
+    assert not any("穿過城門" in line for line in hunter_sees)
+
+
 def test_global_events_reach_everyone(world: WorldState):
     add_npc(world, "guard", "castle")
     engine = GameEngine(world, make_agents(proposer_stub({})))
@@ -65,6 +88,40 @@ def test_global_events_reach_everyone(world: WorldState):
     engine.perception.on_event(event)
     assert engine.perception.drain("guard")
     assert engine.perception.drain("hero")
+
+
+# ------------------------------------------------------------------ prop api
+
+
+def test_engine_prop_api_creates_and_modifies(world: WorldState):
+    add_npc(world, "hunter", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})))
+
+    # create a brand-new prop, silently (no note → nobody perceives it)
+    engine.set_prop("hero", "mana", 10)
+    assert world.get("hero").props["mana"] == 10
+    assert engine.perception.peek("hunter") == []
+
+    # numeric modify: missing props start at 0, clamping applies
+    engine.modify_num("hero", "gold", 5)
+    engine.modify_num("hero", "gold", -99, minimum=0)
+    assert world.get("hero").props["gold"] == 0
+
+    # a noted change is a diegetic, observable event
+    engine.set_prop("hero", "cursed", True, note="亞拉岡的影子突然扭曲了一下。")
+    assert any("影子" in line for line in engine.perception.drain("hunter"))
+
+    # everything went through commit(): it's in the canonical log
+    assert sum(
+        1 for ev in world.log.events for e in ev.effects if e.type in ("set_prop", "modify_num")
+    ) == 4
+
+
+def test_engine_set_prop_triggers_death_rule(world: WorldState):
+    add_npc(world, "hunter", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})))
+    engine.set_prop("hunter", "hp", 0)
+    assert world.get("hunter").props.get("dead") is True
 
 
 # --------------------------------------------------------------------- memory
@@ -84,7 +141,7 @@ def test_memory_render_includes_tiers():
     store = MemoryStore(long_term=["我這輩子都住在森林裡"], short_term=["today: 修好獵弓"])
     store.remember("在井邊看到陌生人", 6, T0)
     text = store.render("陌生人", T0 + timedelta(minutes=30))
-    assert "長期記憶" in text and "目前計畫" in text and "想起的事" in text
+    assert "Long-term memory" in text and "Current plans" in text and "Things you recall" in text
 
 
 # ------------------------------------------------------------------- npc turn
@@ -139,7 +196,7 @@ async def test_failed_npc_action_becomes_memory(world: WorldState):
     mind = NpcMind("hunter", Agent(decision_model, output_type=NpcDecision))
 
     await mind.take_turn(engine)
-    assert any("沒有成功" in m.text for m in mind.memory.episodic)
+    assert any("but failed" in m.text for m in mind.memory.episodic)
 
 
 async def test_catch_up_runs_due_npcs(world: WorldState):
@@ -162,6 +219,179 @@ async def test_catch_up_runs_due_npcs(world: WorldState):
 
     await engine.catch_up_npcs()  # next wake is in the future → no action
     assert len(engine.scheduler) == 1
+
+
+ATTACK = {
+    "effects": [
+        {
+            "type": "custom",
+            "description": "亞拉岡以鐵劍攻擊老獵人。",
+            "entity_ids": ["hero", "hunter"],
+        },
+        {
+            "type": "modify_num",
+            "entity_id": "hunter",
+            "key": "hp",
+            "delta": -5,
+            "minimum": 0,
+        },
+    ],
+    "summary_note": "亞拉岡揮劍砍向老獵人。",
+    "duration_minutes": 1,
+}
+
+
+async def test_attack_wakes_the_victim(world: WorldState):
+    # Being hit must pull the victim's turn forward, exactly like being
+    # spoken to — he reacts now, not when his idle timer expires.
+    add_npc(world, "hunter", "forest")
+    world.commit("$system", [SetProp(entity_id="hunter", key="hp", value=20)])
+    idle = {
+        "effects": [
+            {"type": "move_to", "entity_id": "hunter", "location_id": "forest", "tile": [3, 6]}
+        ],
+        "summary_note": "老獵人挪了挪位置。",
+        "duration_minutes": 1,
+    }
+    react = {
+        "effects": [
+            {
+                "type": "speak",
+                "entity_id": "hunter",
+                "utterance": "你瘋了嗎！",
+                "target_id": "hero",
+            }
+        ],
+        "summary_note": "老獵人踉蹌後退，怒喝出聲。",
+        "duration_minutes": 0,
+    }
+    engine = GameEngine(world, make_agents(proposer_stub(idle, ATTACK, react)))
+    decision_model = TestModel(
+        custom_output_args={"intent": "做點什麼", "wake_in_minutes": 120}
+    )
+    engine.attach_npc(NpcMind("hunter", Agent(decision_model, output_type=NpcDecision)))
+
+    await engine.catch_up_npcs()  # initial turn: next natural wake ~2h away
+    await engine.submit_intent("hero", "用鐵劍砍老人")
+    await engine.catch_up_npcs()  # being attacked pulls his turn forward
+
+    assert world.get("hunter").props["hp"] == 15
+    heard = engine.perception.drain("hero")
+    assert any("你瘋了嗎" in line for line in heard)
+
+
+async def test_hp_zero_marks_character_dead(world: WorldState):
+    add_npc(world, "hunter", "forest")
+    world.commit("$system", [SetProp(entity_id="hunter", key="hp", value=5)])
+    engine = GameEngine(world, make_agents(proposer_stub(ATTACK)))
+    decision_model = TestModel(
+        custom_output_args={"intent": "做點什麼", "wake_in_minutes": 1}
+    )
+    engine.attach_npc(NpcMind("hunter", Agent(decision_model, output_type=NpcDecision)))
+
+    await engine.submit_intent("hero", "用鐵劍砍老人")
+
+    hunter = world.get("hunter")
+    assert hunter.props["hp"] == 0
+    assert hunter.props.get("dead") is True
+    # the death itself is a committed, perceivable system event
+    assert any("lifeless" in (ev.note or "") for ev in world.log.events)
+    assert any("lifeless" in line for line in engine.perception.drain("hero"))
+
+    # a dead NPC never takes a turn again
+    death_seq = len(world.log.events)
+    await engine.catch_up_npcs()
+    assert all(ev.actor_id != "hunter" for ev in world.log.events[death_seq:])
+
+
+async def test_theft_wakes_bystander(world: WorldState):
+    # The sword sits on the ground next to the hunter. The player grabs it —
+    # a transfer, no speech — and the hunter, idle-timer far in the future,
+    # must still be pulled forward to react to the theft he witnessed.
+    add_npc(world, "hunter", "forest")
+    idle = {
+        "effects": [
+            {"type": "move_to", "entity_id": "hunter", "location_id": "forest", "tile": [3, 6]}
+        ],
+        "summary_note": "老獵人挪了挪位置。",
+        "duration_minutes": 1,
+    }
+    take = {
+        "effects": [
+            {"type": "transfer", "entity_id": "sword", "to_container_id": "hero"}
+        ],
+        "summary_note": "亞拉岡一把抓起地上的鐵劍。",
+        "duration_minutes": 1,
+    }
+    react = {
+        "effects": [
+            {
+                "type": "speak",
+                "entity_id": "hunter",
+                "utterance": "那不是你的東西！",
+                "target_id": "hero",
+            }
+        ],
+        "summary_note": "老獵人喝止亞拉岡。",
+        "duration_minutes": 0,
+    }
+    engine = GameEngine(world, make_agents(proposer_stub(idle, take, react)))
+    decision_model = TestModel(
+        custom_output_args={"intent": "做點什麼", "wake_in_minutes": 180}
+    )
+    engine.attach_npc(NpcMind("hunter", Agent(decision_model, output_type=NpcDecision)))
+
+    await engine.catch_up_npcs()  # initial turn: next natural wake ~3h away
+    await engine.submit_intent("hero", "搶走鐵劍")
+    await engine.catch_up_npcs()  # witnessing the grab pulls his turn forward
+
+    assert any("那不是你的東西" in line for line in engine.perception.drain("hero"))
+
+
+def test_cross_location_departure_wakes_those_left_behind(world: WorldState):
+    # Bolting out of the room rouses whoever remains (to decide about a chase),
+    # even though within-room steps don't.
+    add_npc(world, "hunter", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})))
+    engine.attach_npc(
+        NpcMind("hunter", Agent(TestModel(custom_output_args={"intent": "x"}), output_type=NpcDecision))
+    )
+    engine.scheduler.cancel("hunter")  # clear the attach-time wake
+    engine.scheduler._next_wake.clear()
+
+    event = world.commit(
+        "hero",
+        [
+            MoveTo(entity_id="hero", location_id="forest", tile=(9, 5)),
+            MoveTo(entity_id="hero", location_id="castle", tile=(0, 5)),
+        ],
+        note="亞拉岡穿過城門離開了森林。",
+        location_id="castle",
+    )
+    engine._wake_listeners(event)
+    assert engine.scheduler._next_wake.get("hunter") == world.clock.now
+
+
+async def test_pure_movement_does_not_wake_the_room(world: WorldState):
+    # A wandering NPC must not drag every co-located character into a turn:
+    # movement alone isn't salient.
+    add_npc(world, "hunter", "forest")
+    add_npc(world, "watcher", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})))
+    # only hunter is a scheduled NPC; watcher is just standing there
+    engine.npcs["watcher"] = NpcMind(
+        "watcher", Agent(TestModel(custom_output_args={"intent": "x"}), output_type=NpcDecision)
+    )
+
+    event = world.commit(
+        "hero",
+        [MoveTo(entity_id="hero", location_id="forest", tile=(2, 1))],
+        note="亞拉岡走了幾步。",
+        location_id="forest",
+    )
+    engine._wake_listeners(event)
+    # nobody's turn was pulled forward to 'now' by mere movement
+    assert engine.scheduler._next_wake.get("watcher") is None
 
 
 async def test_speech_wakes_listening_npc(world: WorldState):

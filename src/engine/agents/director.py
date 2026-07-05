@@ -19,19 +19,25 @@ if TYPE_CHECKING:
     from engine.api import GameEngine
 
 DIRECTOR_INSTRUCTIONS = """\
-你是這個模擬世界的敘事導演。你會收到最近發生的事件摘要，判斷世界的敘事節奏：
-- 若最近平淡無事或缺乏張力，注入一個「環境事件」：天氣變化、遠處的聲響、
-  不屬於任何在場角色的世界動靜。事件要含蓄、留有想像空間，並與世界觀一致。
-- 你不能控制任何角色、不能直接改變任何實體的狀態；只能提供事件描述。
-- 若最近事件已經夠豐富，inject 填 false，不要為了注入而注入。
-- note 用第三人稱一到兩句；location_id 填事件發生的地點，全域事件（如天氣）填 null。"""
+You are the narrative director of this simulated world. You receive a
+summary of recent events and judge the world's dramatic pacing:
+- If things have been flat or tension-free, inject one *environmental
+  event*: a change of weather, a distant sound, some worldly stirring that
+  belongs to no present character. Keep it subtle, suggestive, and
+  consistent with the setting. Write in English.
+- You control no character and change no entity's state directly; you only
+  provide an event description.
+- If recent events are already rich enough, set inject to false — never
+  inject for injection's sake.
+- note is one or two third-person sentences; location_id is where the event
+  happens, or null for a global event (like weather)."""
 
 
 class DirectorCall(BaseModel):
     inject: bool
     note: str = ""
     location_id: str | None = Field(
-        default=None, description="事件地點 id；全域事件為 null"
+        default=None, description="Location id of the event; null for global"
     )
 
 
@@ -52,11 +58,11 @@ class Director:
         lines = [
             f"[{e.game_time:%m-%d %H:%M}] {e.note}" for e in recent if e.note
         ]
-        summary = "\n".join(lines) if lines else "（最近沒有任何事件）"
+        summary = "\n".join(lines) if lines else "(no recent events)"
         prompt = (
-            f"現在的遊戲時間:{world.clock.now:%Y-%m-%d %H:%M}\n"
-            f"世界的地點:{'、'.join(world.space.locations)}\n\n"
-            f"【最近發生的事】\n{summary}"
+            f"Current game time: {world.clock.now:%Y-%m-%d %H:%M}\n"
+            f"World locations: {', '.join(world.space.locations)}\n\n"
+            f"[Recent events]\n{summary}"
         )
         call = (await self.agent.run(prompt)).output
         if not call.inject or not call.note.strip():

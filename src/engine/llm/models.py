@@ -23,8 +23,8 @@ def azure_model(tier: Tier) -> OpenAIChatModel:
     api_key = os.getenv("AZURE_OPENAI_API_KEY")
     if not endpoint or not api_key:
         raise RuntimeError(
-            "缺少 Azure OpenAI 設定：請複製 .env.example 為 .env 並填入 "
-            "AZURE_OPENAI_ENDPOINT 與 AZURE_OPENAI_API_KEY"
+            "Missing Azure OpenAI configuration: copy .env.example to .env "
+            "and fill in AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY"
         )
     deployment = (
         os.getenv(f"AZURE_DEPLOYMENT_{tier.upper()}")

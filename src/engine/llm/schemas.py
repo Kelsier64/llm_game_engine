@@ -12,22 +12,28 @@ class PlannedStep(BaseModel):
 
     effects: list[Effect]
     summary_note: str = Field(
-        description="第三人稱一句話，描述這一步的客觀事實（給旁觀者與日誌）"
+        description=(
+            "One third-person sentence stating the objective fact of this "
+            "step (for bystanders and the log), in English"
+        )
     )
     duration_minutes: int = Field(
-        default=0, ge=0, description="這一步花費的遊戲分鐘數；立即動作為 0"
+        default=0,
+        ge=0,
+        description="Game minutes this step takes; 0 for instant actions",
     )
 
 
 class Proposal(BaseModel):
     """The proposer's plan for a free-text intent: one or more ordered steps.
 
-    A simple intent is a single step; a chained request ("撿劍，走到城堡，放到桌上")
-    becomes several steps executed in order, each its own event.
+    A simple intent is a single step; a chained request ("pick up the sword,
+    walk to the castle, put it on the table") becomes several steps executed
+    in order, each its own event.
     """
 
     steps: list[PlannedStep] = Field(
-        min_length=1, description="依序執行的行動步驟，至少一步"
+        min_length=1, description="Action steps executed in order; at least one"
     )
 
 
@@ -39,20 +45,28 @@ class PlausibilityVerdict(BaseModel):
 
 
 class MemoryWrite(BaseModel):
-    text: str = Field(description="要記住的事，第一人稱")
-    importance: int = Field(ge=1, le=10, description="重要性 1-10")
+    text: str = Field(description="What to remember, in the first person")
+    importance: int = Field(ge=1, le=10, description="Importance 1-10")
 
 
 class NpcDecision(BaseModel):
     """An NPC's decision for its turn."""
 
-    intent: str = Field(description="下一步要做的事，一句自由文字（會交給效果提案器）")
+    intent: str = Field(
+        description=(
+            "The one thing you do next, as a free-text sentence (it goes to "
+            "the effect proposer)"
+        )
+    )
     new_memories: list[MemoryWrite] = Field(
-        default_factory=list, description="這回合值得記住的事"
+        default_factory=list, description="Things from this turn worth remembering"
     )
     plans: list[str] | None = Field(
-        default=None, description="更新後的短期計畫；不需更新時省略"
+        default=None,
+        description="Updated short-term plans; omit when no change is needed",
     )
     wake_in_minutes: int = Field(
-        default=30, ge=1, description="做完這件事後，隔多少遊戲分鐘再行動"
+        default=30,
+        ge=1,
+        description="Game minutes until you act again after this",
     )

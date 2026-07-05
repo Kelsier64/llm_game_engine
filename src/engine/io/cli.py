@@ -14,7 +14,7 @@ from engine.agents.memory import MemoryStore
 from engine.agents.npc import NpcMind, build_decision_agent
 from engine.api import GameEngine
 from engine.core.entity import KIND_CHARACTER
-from engine.core.world import WorldState
+from engine.core.world import ApplyError, WorldState
 from engine.io.persistence import SaveFile
 from engine.io.scenario import load_scenario
 from engine.llm.models import azure_model
@@ -33,7 +33,7 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
 
     if events:
         world = WorldState.replay(scenario.space, events, scenario.start_time)
-        print(f"讀取存檔:{len(events)} 個事件已重放。")
+        print(f"Save loaded: {len(events)} events replayed.")
     else:
         world = WorldState.genesis(
             scenario.space, scenario.entities, scenario.start_time
@@ -65,14 +65,53 @@ def print_observations(engine: GameEngine, player_id: str) -> None:
         print(f"※ {line}")
 
 
+def parse_prop_value(raw: str) -> str | int | float | bool:
+    if raw.lower() in ("true", "false"):
+        return raw.lower() == "true"
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        return raw
+
+
+def handle_prop_command(engine: GameEngine, text: str) -> None:
+    """`/props <entity_id>` inspects props; `/set <entity_id> <key> <value>`
+    creates or overwrites one (a committed system event, so it replays)."""
+    parts = text.split()
+    try:
+        if parts[0] == "/props":
+            entity = engine.world.get(parts[1])
+            print(f"{entity.name} ({entity.id}) props: {entity.props or '(none)'}")
+        else:  # /set
+            _, entity_id, key, raw = parts[0], parts[1], parts[2], " ".join(parts[3:])
+            if not raw:
+                raise IndexError
+            event = engine.set_prop(entity_id, key, parse_prop_value(raw))
+            entity = engine.world.get(entity_id)
+            print(f"({entity.name}.{key} → {entity.props[key]!r}, seq={event.seq})")
+    except IndexError:
+        print("(usage: /props <entity_id>; /set <entity_id> <key> <value>)")
+    except (KeyError, ApplyError) as e:
+        print(f"({e.args[0]})")
+
+
 async def play(engine: GameEngine, player_id: str) -> None:
+    # NPCs act first, so the opening view reflects where everyone actually is
+    # (an NPC may have walked off during the catch-up).
+    await engine.catch_up_npcs()
     print("=" * 60)
     print(render_actor_view(engine.world, player_id))
     print("=" * 60)
-    print("輸入你想做的任何事。指令:/look 重看環境、/quit 離開。\n")
-
-    await engine.catch_up_npcs()
     print_observations(engine, player_id)
+    print(
+        "Type anything you want to do. Commands: /look to re-render the "
+        "scene, /props <id> to inspect props, /set <id> <key> <value> to "
+        "change one, /quit to leave.\n"
+    )
 
     while True:
         try:
@@ -86,6 +125,9 @@ async def play(engine: GameEngine, player_id: str) -> None:
         if text == "/look":
             print(render_actor_view(engine.world, player_id))
             continue
+        if text.startswith("/props") or text.startswith("/set"):
+            handle_prop_command(engine, text)
+            continue
 
         result = await engine.submit_intent(player_id, text)
         print(result.narration)
@@ -94,9 +136,12 @@ async def play(engine: GameEngine, player_id: str) -> None:
                 print(f"  ({problem})")
         await engine.catch_up_npcs()  # NPCs live through the time you spent
         print_observations(engine, player_id)
+        if engine.world.get(player_id).props.get("dead"):
+            print("You have fallen. This is where the journey ends.")
+            break
         print()
 
-    print("再見。")
+    print("Farewell.")
 
 
 def main() -> None:

@@ -3,19 +3,19 @@ start_time: "1200-05-01T08:00"
 
 locations:
   forest:
-    name: 迷霧森林
-    description: 濃霧繚繞的密林，腳下是潮濕的苔蘚，遠處隱約可見石堡的輪廓。
+    name: Misty Forest
+    description: A dense forest wrapped in fog, damp moss underfoot, the silhouette of a stone castle faint in the distance.
     size: [12, 12]
     blocked:
       - [5, 0]
       - [5, 1]
       - [5, 2]
       - [5, 3]
-      - [8, 8]   # 古井本體
+      - [8, 8]   # the old well itself
     landmarks:
       old_well:
         anchor: [8, 8]
-        description: 一口古老的石井，井繩早已腐朽。
+        description: An ancient stone well; its rope rotted away long ago.
     exits:
       castle_gate:
         to: castle
@@ -23,18 +23,18 @@ locations:
         arrival: [0, 4]
 
   castle:
-    name: 石堡
-    description: 巨大的石造城堡，大廳裡迴盪著風聲，壁爐的餘燼還帶著微溫。
+    name: Stone Castle
+    description: A great stone castle. Wind echoes through the hall, and the hearth's embers still hold a little warmth.
     size: [10, 8]
     blocked:
-      - [4, 4]   # 長桌
+      - [4, 4]   # the long table
     landmarks:
       fireplace:
         anchor: [9, 0]
-        description: 大廳盡頭的壁爐，餘燼未熄。
+        description: The hearth at the far end of the hall, its embers not yet cold.
       long_table:
         anchor: [4, 4]
-        description: 橡木長桌，桌面刻著舊日的紋章。
+        description: An oak long table, old heraldry carved into its surface.
     exits:
       forest_gate:
         to: forest
@@ -44,40 +44,42 @@ locations:
 entities:
   - id: hero
     kind: character
-    name: 亞拉岡
-    description: 風塵僕僕的遊俠。
+    name: Aragorn
+    description: A travel-worn ranger.
     tags: [player]
     location: forest
     tile: [1, 1]
     props:
       hunger: 55
+      hp: 30
 
   - id: hunter
     kind: character
-    name: 老獵人
-    description: 在森林裡狩獵了一輩子的沉默老人。
+    name: Old Hunter
+    description: A quiet old man who has hunted this forest all his life.
     location: forest
     tile: [3, 7]
     props:
       hunger: 40
+      hp: 20
     mind:
       long_term:
-        - 我在這片森林裡狩獵了一輩子，熟悉每條小徑與危險。
-        - 我沉默寡言，但對迷路的旅人不算冷漠。
-        - 我不隨便拿取不屬於自己的東西。
+        - I have hunted this forest my whole life and know every trail and every danger.
+        - I am a man of few words, but not unkind to lost travelers.
+        - I never take what does not belong to me.
       plans:
-        - 在森林裡巡視、留意獵物與外來者
-        - 待在古井附近的老地方
+        - Patrol the forest, watching for game and for strangers
+        - Stay near my usual spot by the old well
 
   - id: sword
     kind: item
-    name: 鐵劍
-    description: 劍刃有些鏽跡，但依然鋒利。
+    name: Iron Sword
+    description: The blade is a little rusted but still sharp.
     location: forest
     tile: [2, 3]
 
   - id: bread
     kind: item
-    name: 黑麵包
-    description: 硬得能敲釘子的旅行糧。
+    name: Black Bread
+    description: Traveler's bread, hard enough to drive nails.
     container: hunter

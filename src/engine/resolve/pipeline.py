@@ -96,21 +96,34 @@ class ResolvePipeline:
         problems: list[str] = []
 
         for _ in range(self.max_retries + 1):
-            prompt = f"【世界快照】\n{view}\n\n"
+            prompt = f"[World snapshot]\n{view}\n\n"
             if recent:
-                prompt += f"【最近發生的事】\n{recent}\n\n"
-            prompt += f"【行動意圖】\n{intent}"
+                prompt += f"[Recent events]\n{recent}\n\n"
+            prompt += f"[Intent]\n{intent}"
             if problems:
                 rejected = "\n".join(f"- {p}" for p in problems)
-                prompt += f"\n\n【上次提案被駁回】\n{rejected}\n請修正後重新提案。"
+                prompt += (
+                    f"\n\n[Previous proposal rejected]\n{rejected}\n"
+                    "Fix these issues and propose again."
+                )
 
             try:
                 proposal = (await self.agents.proposer.run(prompt)).output
-            except (UnexpectedModelBehavior, ValidationError) as e:
+            except (UnexpectedModelBehavior, ValidationError):
                 # The model failed to produce a valid plan even after its own
                 # output retries. Treat it as a rejected proposal and re-prompt
-                # rather than letting the exception crash the world.
-                problems = [f"提案格式無效，無法解析：{e}"]
+                # rather than letting the exception crash the world. A concise
+                # format reminder recovers better than echoing the raw
+                # validation error back at the model.
+                problems = [
+                    "The proposal was malformed. Output a list of steps; "
+                    "each step has effects, summary_note and "
+                    "duration_minutes, and every effect must carry a type "
+                    "field (move_to / transfer / set_prop / modify_num / "
+                    "create_entity / destroy / speak / custom) with its "
+                    "other fields flat at the same level — never nested "
+                    "under the type name"
+                ]
                 continue
 
             # Validate the whole plan on a throwaway fork first, so a failure in
@@ -136,12 +149,14 @@ class ResolvePipeline:
                 notes.append(step.note)
                 total_minutes += step.duration_minutes
                 speech.extend(
-                    f"{self.world.get(e.entity_id).name}說:「{e.utterance}」"
+                    f'{self.world.get(e.entity_id).name} said: "{e.utterance}"'
                     for e in step.effects
                     if isinstance(e, Speak)
                 )
 
-            narration = await self._narrate_success(intent, notes, speech, recent)
+            narration = await self._narrate_success(
+                actor_id, intent, notes, speech, recent
+            )
             return ResolveResult(
                 ok=True,
                 narration=narration,
@@ -202,37 +217,52 @@ class ResolvePipeline:
         actor = world.get(actor_id)
         described = "\n".join(f"- {c.description}" for c in customs)
         prompt = (
-            f"【世界情境】\n{view}\n\n"
-            f"【{actor.name} 想達成的自訂效果】\n{described}"
+            f"[World context]\n{view}\n\n"
+            f"[Custom effect {actor.name} wants to achieve]\n{described}"
         )
         verdict = (await self.agents.plausibility.run(prompt)).output
         if not verdict.allowed:
-            return f"自訂效果未通過合理性審查:{verdict.reason}"
+            return f"custom effect failed the plausibility review: {verdict.reason}"
         return None
 
     async def _narrate_success(
-        self, intent: str, notes: list[str], speech: list[str], recent: str = ""
+        self,
+        actor_id: str,
+        intent: str,
+        notes: list[str],
+        speech: list[str],
+        recent: str = "",
     ) -> str:
-        prompt = ""
+        actor = self.world.get(actor_id)
+        # The note names the actor in the third person; the narrator must know
+        # that name refers to "you" or it produces "You didn't...; actually
+        # <name> did...".
+        prompt = (
+            f'(The "you" being narrated is {actor.name}; always say "you", '
+            "never that name.)\n"
+        )
         if recent:
-            prompt += f"之前的情境:\n{recent}\n\n"
-        prompt += f"玩家的行動意圖:{intent}\n"
+            prompt += f"Earlier context:\n{recent}\n\n"
+        prompt += f"Intent: {intent}\n"
         if len(notes) == 1:
-            prompt += f"實際發生的事:{notes[0]}"
+            prompt += f"What actually happened: {notes[0]}"
         else:
-            prompt += "實際發生的事（依序）:\n" + "\n".join(f"- {n}" for n in notes)
+            prompt += "What actually happened (in order):\n" + "\n".join(
+                f"- {n}" for n in notes
+            )
         if speech:
-            prompt += "\n說出的話:\n" + "\n".join(speech)
+            prompt += "\nWords spoken:\n" + "\n".join(speech)
         return (await self.agents.narrator.run(prompt)).output
 
     async def _narrate_failure(
         self, actor_id: str, intent: str, problems: list[str]
     ) -> str:
         actor = self.world.get(actor_id)
-        reasons = "；".join(problems) if problems else "原因不明"
+        reasons = "; ".join(problems) if problems else "unknown reasons"
         prompt = (
-            f"{actor.name} 的行動意圖:{intent}\n"
-            f"行動失敗了，原因:{reasons}\n"
-            "請以第二人稱敘述這次未能成功的嘗試。"
+            f'(The "you" being narrated is {actor.name}; always say "you".)\n'
+            f"Intent: {intent}\n"
+            f"The action failed because: {reasons}\n"
+            "Narrate this unsuccessful attempt in the second person."
         )
         return (await self.agents.narrator.run(prompt)).output

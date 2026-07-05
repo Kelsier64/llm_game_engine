@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 
 from engine.agents.perception import PerceptionService
 from engine.core.clock import Scheduler
-from engine.core.entity import KIND_CHARACTER, SYSTEM_ACTOR
+from engine.core.effects import Effect, ModifyNum, SetProp
+from engine.core.entity import KIND_CHARACTER, SYSTEM_ACTOR, PropValue
 from engine.core.events import Event
 from engine.core.world import WorldState
 from engine.io.persistence import SaveFile
@@ -64,28 +65,60 @@ class GameEngine:
         self._wake_listeners(event)
 
     def _wake_listeners(self, event: Event) -> None:
-        """Speech pulls the listeners' next turns forward to right now.
+        """Being spoken to, affected, or *witnessing something salient* pulls a
+        character's next turn forward to right now.
 
         Without this, an NPC whose idle timer reaches deep into the future
-        stays silent when spoken to — their perception buffer fills up but
-        their scheduled wake-up never comes due.
+        stays inert when addressed, attacked, or watching a theft happen in
+        front of them — their perception buffer fills up but their scheduled
+        wake-up never comes due. Pure movement is not salient (bystanders
+        don't stop everything because someone walked past), so a wandering
+        NPC never wakes the whole room.
         """
         listeners: set[str] = set()
+        witnessed = False  # a salient act every co-located character reacts to
         for effect in event.effects:
-            if effect.type != "speak":
-                continue
-            if effect.target_id is not None:
-                listeners.add(effect.target_id)
-            elif event.location_id is not None:
-                # untargeted speech is heard by everyone in the room
-                listeners.update(
-                    e.id
-                    for e in self.world.entities_at(event.location_id)
-                    if e.kind == KIND_CHARACTER
-                )
+            if effect.type == "speak":
+                if effect.target_id is not None:
+                    listeners.add(effect.target_id)
+                else:
+                    witnessed = True  # an utterance to the room at large
+            elif effect.type == "custom":
+                # freeform acts (a shove, a threat, a flourish) are witnessed
+                listeners.update(effect.entity_ids)
+                witnessed = True
+            elif effect.type == "transfer":
+                # taking or being handed an item is socially loaded — the
+                # barkeep looks up when a mug leaves the bar without payment
+                if effect.to_container_id in self.world.entities:
+                    listeners.add(effect.to_container_id)
+                    witnessed = True
+            elif effect.type in ("modify_num", "destroy"):
+                # a direct state change (a wound) always rouses its subject
+                touched = getattr(effect, "entity_id", None)
+                if touched is not None:
+                    listeners.add(touched)
+        if witnessed and event.location_id is not None:
+            listeners.update(
+                e.id
+                for e in self.world.entities_at(event.location_id)
+                if e.kind == KIND_CHARACTER
+            )
+        # A cross-location departure (leaving the room, not stepping across it)
+        # rouses whoever is left behind — enough to decide whether to give
+        # chase. Within-room movement stays non-salient.
+        move_locs = [e.location_id for e in event.effects if e.type == "move_to"]
+        if len(set(move_locs)) > 1:
+            listeners.update(
+                e.id
+                for e in self.world.entities_at(move_locs[0])
+                if e.kind == KIND_CHARACTER
+            )
         listeners.discard(event.actor_id)
         for npc_id in listeners & self.npcs.keys():
-            self.scheduler.schedule(self.world.clock.now, npc_id)
+            npc = self.world.entities.get(npc_id)
+            if npc is not None and not npc.props.get("dead"):
+                self.scheduler.schedule(self.world.clock.now, npc_id)
 
     async def submit_intent(
         self, actor_id: str, intent: str, advance_clock: bool = True
@@ -96,6 +129,7 @@ class GameEngine:
             # its own event so observers perceive them in order.
             for event in result.events:
                 self._publish(event)
+            self._reap_casualties()
             if advance_clock:
                 # Time only moves when something happens; instant actions
                 # still cost a minute so the clock can't stall.
@@ -104,6 +138,30 @@ class GameEngine:
                     + timedelta(minutes=max(1, result.duration_minutes))
                 )
         return result
+
+    def _reap_casualties(self) -> None:
+        """Deterministic death rule: a character whose hp prop reaches 0 dies.
+
+        The death is itself a committed system event (so it replays), and it's
+        published so everyone present perceives the fall. Characters without an
+        hp prop are outside the rule and cannot die this way.
+        """
+        for entity in list(self.world.entities.values()):
+            if entity.kind != KIND_CHARACTER or entity.props.get("dead"):
+                continue
+            hp = entity.props.get("hp")
+            if (
+                isinstance(hp, (int, float))
+                and not isinstance(hp, bool)
+                and hp <= 0
+            ):
+                event = self.world.commit(
+                    SYSTEM_ACTOR,
+                    [SetProp(entity_id=entity.id, key="dead", value=True)],
+                    note=f"{entity.name} collapses, lifeless.",
+                    location_id=entity.location_id,
+                )
+                self._publish(event)
 
     def commit_world_event(self, note: str, location_id: str | None = None) -> Event:
         """A pure narrative event from the world itself (director, weather).
@@ -116,6 +174,55 @@ class GameEngine:
         )
         self._publish(event)
         return event
+
+    def apply_effects(
+        self,
+        effects: list[Effect],
+        note: str = "",
+        actor_id: str = SYSTEM_ACTOR,
+        location_id: str | None = None,
+    ) -> Event:
+        """Deterministic, non-LLM mutation path for hosts (frontends, scripts,
+        scenario logic): validated and committed like any other event, then
+        published so perception, wake-ups, death rules and the save file all
+        see it. An empty note keeps the change silent (nobody perceives it);
+        pass a note to make it a diegetic, observable event.
+        """
+        event = self.world.commit(actor_id, effects, note=note, location_id=location_id)
+        self._publish(event)
+        self._reap_casualties()
+        return event
+
+    def set_prop(
+        self, entity_id: str, key: str, value: PropValue, note: str = ""
+    ) -> Event:
+        """Create or overwrite one prop on an entity (silent unless noted)."""
+        return self.apply_effects(
+            [SetProp(entity_id=entity_id, key=key, value=value)], note=note
+        )
+
+    def modify_num(
+        self,
+        entity_id: str,
+        key: str,
+        delta: float,
+        minimum: float | None = None,
+        maximum: float | None = None,
+        note: str = "",
+    ) -> Event:
+        """Add to a numeric prop (missing props start at 0), with clamping."""
+        return self.apply_effects(
+            [
+                ModifyNum(
+                    entity_id=entity_id,
+                    key=key,
+                    delta=delta,
+                    minimum=minimum,
+                    maximum=maximum,
+                )
+            ],
+            note=note,
+        )
 
     # ------------------------------------------------------------------ npcs
 
@@ -174,8 +281,9 @@ class GameEngine:
                 continue
 
             mind = self.npcs.get(key)
-            if mind is None or key not in self.world.entities:
-                continue  # detached or destroyed
+            npc = self.world.entities.get(key)
+            if mind is None or npc is None or npc.props.get("dead"):
+                continue  # detached, destroyed, or dead — never wakes again
             if self._npc_is_offscreen(key):
                 mind.mark_offscreen(wake_at)
                 self.scheduler.schedule(

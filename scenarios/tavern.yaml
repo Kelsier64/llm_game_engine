@@ -1,0 +1,100 @@
+name: tavern
+start_time: "1200-06-12T19:00"
+
+locations:
+  tavern:
+    name: Broken Axe Tavern
+    description: Smoke-stained beams hang low, the fire crackles, and the air smells of ale and wet wool.
+    size: [10, 8]
+    blocked:
+      - [0, 7]   # the bar counter
+      - [1, 7]
+      - [2, 7]
+      - [3, 7]
+      - [7, 2]   # the corner table
+    landmarks:
+      bar:
+        anchor: [1, 7]
+        description: A long bar counter scarred with knife marks, ale kegs racked behind it.
+      hearth:
+        anchor: [9, 0]
+        description: A stone hearth burning strong.
+      corner_table:
+        anchor: [7, 2]
+        description: A greasy round table in the corner, right for conversations meant to go unheard.
+    exits:
+      alley_door:
+        to: alley
+        position: [9, 7]
+        arrival: [1, 1]
+
+  alley:
+    name: Back Alley
+    description: A narrow, slick back alley stacked with empty barrels; a cat cries somewhere far off.
+    size: [6, 6]
+    exits:
+      tavern_door:
+        to: tavern
+        position: [1, 1]
+        arrival: [9, 7]
+
+entities:
+  - id: hero
+    kind: character
+    name: Kai the Traveler
+    description: A young traveler fresh into town with a few silver coins in his pocket.
+    tags: [player]
+    location: tavern
+    tile: [5, 4]
+    props:
+      hp: 30
+      coins: 8
+
+  - id: barkeep
+    kind: character
+    name: Gorm the Barkeep
+    description: The bald, thick-armed owner of the tavern, whose eyes remember every face that owes him.
+    location: tavern
+    tile: [2, 6]
+    props:
+      hp: 40
+      coins: 50
+    mind:
+      long_term:
+        - I've run the Broken Axe for twenty years; the rules here are mine.
+        - Ale is two silver a mug, and no credit for strangers.
+        - I don't start trouble, but there's a stout club under the bar.
+      plans:
+        - Stand behind the bar, serve customers, polish mugs
+        - Watch for troublemakers and anyone trying to skip the bill
+
+  - id: drunk
+    kind: character
+    name: Old Tobb
+    description: A regular slumped by the hearth, ale froth in his beard, talkative and full of tall tales.
+    location: tavern
+    tile: [8, 1]
+    props:
+      hp: 25
+      coins: 1
+    mind:
+      long_term:
+        - I soldiered in my youth and love telling stories of the northern campaign (mostly exaggerated).
+        - I'm nearly out of coin and always angling for someone to buy me a drink.
+        - Drink loosens my tongue to no end, but I mean no harm.
+      plans:
+        - Keep my warm seat by the hearth
+        - Chat up any new face, and cadge a drink while I'm at it
+
+  - id: ale
+    kind: item
+    name: Mug of Ale
+    description: Amber ale, the foam not yet settled.
+    location: tavern
+    tile: [1, 7]
+
+  - id: purse
+    kind: item
+    name: Leather Purse
+    description: A worn leather purse holding a few silver coins.
+    container: hero

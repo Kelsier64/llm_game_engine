@@ -93,12 +93,259 @@ def test_stage_direction_speak_is_rejected(world: WorldState):
     exp = expand_effects(
         world, "hero", [Speak(entity_id="hero", utterance="（向老獵人點點頭）")]
     )
-    assert any("舞台指示" in p for p in exp.problems)
+    assert any("stage direction" in p for p in exp.problems)
 
     exp = expand_effects(
         world, "hero", [Speak(entity_id="hero", utterance="好。（點點頭）")]
     )
     assert exp.problems == []  # real speech with a gesture attached is fine
+
+
+def test_dead_actor_cannot_act(world: WorldState):
+    from engine.core import SetProp
+    from engine.resolve.expand import expand_effects
+
+    world.commit("$system", [SetProp(entity_id="hero", key="dead", value=True)])
+    exp = expand_effects(
+        world, "hero", [Speak(entity_id="hero", utterance="我還活著嗎？")]
+    )
+    assert any("is dead" in p for p in exp.problems)
+
+
+def test_walk_stops_short_of_occupied_tile(world: WorldState):
+    # Walking "to" a character ends adjacent to them, never inside their tile.
+    from engine.core import CreateEntity, Entity, MoveTo
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="老獵人", location_id="forest", tile=(3, 1)
+                )
+            )
+        ],
+    )
+    exp = expand_effects(
+        world, "hero", [MoveTo(entity_id="hero", location_id="forest", tile=(3, 1))]
+    )
+    assert exp.problems == []
+    last = exp.effects[-1]
+    assert last.tile != (3, 1)
+    assert abs(last.tile[0] - 3) + abs(last.tile[1] - 1) == 1  # adjacent
+
+
+def test_view_reveals_unlocked_container_contents_hides_locked(world: WorldState):
+    from engine.core import CreateEntity, Entity, SetProp
+    from engine.resolve.view import render_actor_view
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(id="drawer", kind="prop", name="抽屜", location_id="forest", tile=(2, 2))
+            ),
+            CreateEntity(entity=Entity(id="coin", kind="item", name="金幣", container_id="drawer")),
+            CreateEntity(
+                entity=Entity(
+                    id="safe", kind="prop", name="保險箱", location_id="forest", tile=(3, 3),
+                    props={"locked": True},
+                )
+            ),
+            CreateEntity(entity=Entity(id="gem", kind="item", name="寶石", container_id="safe")),
+        ],
+    )
+    view = render_actor_view(world, "hero")
+    assert "contains 金幣" in view          # unlocked drawer reveals its contents
+    assert "locked" in view                 # the safe is flagged locked
+    assert "寶石" not in view             # locked safe hides its contents
+
+
+def test_view_does_not_reveal_character_inventory(world: WorldState):
+    # You can't see into another character's pockets just by looking at them.
+    from engine.core import CreateEntity, Entity
+    from engine.resolve.view import render_actor_view
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(id="thief", kind="character", name="扒手", location_id="forest", tile=(2, 2))
+            ),
+            CreateEntity(entity=Entity(id="loot", kind="item", name="偷來的懷錶", container_id="thief")),
+        ],
+    )
+    view = render_actor_view(world, "hero")
+    assert "扒手" in view          # you see the character
+    assert "懷錶" not in view      # but not what's in their pockets
+
+
+async def test_take_item_from_drawer(world: WorldState):
+    from engine.core import CreateEntity, Entity
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(id="drawer", kind="prop", name="抽屜", location_id="forest", tile=(5, 5))
+            ),
+            CreateEntity(entity=Entity(id="coin", kind="item", name="金幣", container_id="drawer")),
+        ],
+    )
+    take = {
+        "effects": [{"type": "transfer", "entity_id": "coin", "to_container_id": "hero"}],
+        "summary_note": "亞拉岡從抽屜取出金幣。",
+        "duration_minutes": 1,
+    }
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(take)))
+    result = await pipeline.resolve("hero", "拿走抽屜裡的金幣")
+
+    assert result.ok
+    assert world.get("coin").container_id == "hero"
+    # the hero actually walked to the drawer at (5,5) before reaching in
+    assert world.get("hero").tile == (5, 5) or any(
+        e.type == "move_to" for e in result.event.effects
+    )
+
+
+async def test_take_from_locked_container_is_rejected(world: WorldState):
+    from engine.core import CreateEntity, Entity
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="safe", kind="prop", name="保險箱", location_id="forest", tile=(5, 5),
+                    props={"locked": True},
+                )
+            ),
+            CreateEntity(entity=Entity(id="gem", kind="item", name="寶石", container_id="safe")),
+        ],
+    )
+    take = {
+        "effects": [{"type": "transfer", "entity_id": "gem", "to_container_id": "hero"}],
+        "summary_note": "亞拉岡取出寶石。",
+        "duration_minutes": 1,
+    }
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(take)))
+    result = await pipeline.resolve("hero", "拿寶石")
+
+    assert not result.ok
+    assert any("is locked" in p for p in result.problems)
+
+
+def test_custom_on_absent_character_is_rejected(world: WorldState):
+    # Shoving a barkeep who stayed in another room can't commit — a custom
+    # act only reaches entities that are actually present.
+    from engine.core import Custom, CreateEntity, Entity
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="酒保", location_id="castle", tile=(3, 3)
+                )
+            )
+        ],
+    )
+    exp = expand_effects(
+        world,
+        "hero",
+        [Custom(description="亞拉岡推開酒保。", entity_ids=["hero", "npc"])],
+    )
+    assert any("is not here" in p for p in exp.problems)
+    assert exp.effects == []
+
+
+def test_custom_on_present_character_passes(world: WorldState):
+    from engine.core import Custom, CreateEntity, Entity
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="酒保", location_id="forest", tile=(2, 2)
+                )
+            )
+        ],
+    )
+    exp = expand_effects(
+        world,
+        "hero",
+        [Custom(description="亞拉岡拍拍酒保的肩。", entity_ids=["hero", "npc"])],
+    )
+    assert exp.problems == []
+    assert len(exp.effects) == 1
+
+
+def test_speak_to_target_in_another_location_is_rejected(world: WorldState):
+    # The hunter walked into the castle; greeting him from the forest must be
+    # rejected (with a reason that surfaces his absence), not silently succeed.
+    from engine.core import CreateEntity, Entity
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="老獵人", location_id="castle", tile=(3, 4)
+                )
+            )
+        ],
+    )
+    exp = expand_effects(
+        world, "hero", [Speak(entity_id="hero", utterance="你好。", target_id="npc")]
+    )
+    assert any("is not here" in p for p in exp.problems)
+
+
+def test_speak_to_co_located_target_passes(world: WorldState):
+    from engine.core import CreateEntity, Entity
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="老獵人", location_id="forest", tile=(2, 2)
+                )
+            )
+        ],
+    )
+    exp = expand_effects(
+        world, "hero", [Speak(entity_id="hero", utterance="你好。", target_id="npc")]
+    )
+    assert exp.problems == []
+    assert exp.effects[-1].target_id == "npc"
+
+
+def test_speak_to_dead_target_is_rejected(world: WorldState):
+    from engine.core import CreateEntity, Entity, SetProp
+    from engine.resolve.expand import expand_effects
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc", kind="character", name="老獵人", location_id="forest", tile=(2, 2)
+                )
+            )
+        ],
+    )
+    world.commit("$system", [SetProp(entity_id="npc", key="dead", value=True)])
+    exp = expand_effects(
+        world, "hero", [Speak(entity_id="hero", utterance="老人家？", target_id="npc")]
+    )
+    assert any("is dead" in p for p in exp.problems)
 
 
 def test_speak_to_absent_target_drops_dangling_id(world: WorldState):
@@ -124,7 +371,7 @@ def test_render_recent_events(world: WorldState):
     )
     text = render_recent_events(world, "hero")
     assert "喊了一聲" in text
-    assert "Aragorn（你）說:「有人嗎？」" in text
+    assert 'Aragorn (you) said: "有人嗎？"' in text
 
 
 async def test_proposer_prompt_includes_recent_events(world: WorldState):
@@ -146,7 +393,7 @@ async def test_proposer_prompt_includes_recent_events(world: WorldState):
     result = await pipeline.resolve("hero", "撿起鐵劍")
 
     assert result.ok
-    assert "【最近發生的事】" in prompts_seen[0]
+    assert "[Recent events]" in prompts_seen[0]
     assert "有人嗎" in prompts_seen[0]
 
 
@@ -276,7 +523,7 @@ async def test_retry_after_rejection(world: WorldState):
 
     assert result.ok
     assert len(prompts_seen) == 2
-    assert "駁回" in prompts_seen[1]  # rejection feedback reached the proposer
+    assert "rejected" in prompts_seen[1]  # rejection feedback reached the proposer
     assert world.get("sword").container_id == "hero"
 
 
@@ -295,7 +542,7 @@ async def test_custom_rejected_by_plausibility(world: WorldState):
     result = await pipeline.resolve("hero", "我要飛起來")
 
     assert not result.ok
-    assert any("審查" in p for p in result.problems)
+    assert any("plausibility" in p for p in result.problems)
     assert len(world.log.events) == 1  # nothing was committed
 
 
@@ -318,4 +565,4 @@ async def test_taking_held_item_is_rejected(world: WorldState):
     result = await pipeline.resolve("hero", "撿起鐵劍")
 
     assert not result.ok
-    assert any("持有" in p for p in result.problems)
+    assert any("is held by" in p for p in result.problems)

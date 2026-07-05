@@ -62,13 +62,17 @@ class MemoryStore(BaseModel):
     def render(self, query: str, now: datetime, k: int = 8) -> str:
         parts: list[str] = []
         if self.long_term:
-            parts.append("長期記憶:\n" + "\n".join(f"- {m}" for m in self.long_term))
+            parts.append(
+                "Long-term memory:\n" + "\n".join(f"- {m}" for m in self.long_term)
+            )
         if self.short_term:
-            parts.append("目前計畫:\n" + "\n".join(f"- {p}" for p in self.short_term))
+            parts.append(
+                "Current plans:\n" + "\n".join(f"- {p}" for p in self.short_term)
+            )
         recalled = self.retrieve(query, now, k)
         if recalled:
             parts.append(
-                "想起的事:\n"
+                "Things you recall:\n"
                 + "\n".join(f"- [{m.created:%m-%d %H:%M}] {m.text}" for m in recalled)
             )
-        return "\n\n".join(parts) if parts else "（沒有相關記憶）"
+        return "\n\n".join(parts) if parts else "(no relevant memories)"

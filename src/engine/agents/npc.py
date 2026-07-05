@@ -48,19 +48,22 @@ class NpcMind:
         query = "\n".join(observed) if observed else view
         memory_text = self.memory.render(query, now)
 
-        prompt_parts = [f"【世界快照】\n{view}", f"【你的記憶】\n{memory_text}"]
+        prompt_parts = [f"[World snapshot]\n{view}", f"[Your memory]\n{memory_text}"]
         if self.offscreen_since is not None:
             gap_hours = (now - self.offscreen_since).total_seconds() / 3600
             idle_note = (
-                f"從 {self.offscreen_since:%m-%d %H:%M} 到現在"
-                f"（約 {gap_hours:.1f} 小時），你按日常作息生活，沒有大事發生。"
+                f"From {self.offscreen_since:%m-%d %H:%M} until now "
+                f"(about {gap_hours:.1f} hours), you went about your usual "
+                "routine; nothing notable happened."
             )
             self.memory.remember(idle_note, 1, now)
-            prompt_parts.append(f"【這段時間】\n{idle_note}")
+            prompt_parts.append(f"[Meanwhile]\n{idle_note}")
             self.offscreen_since = None
         if observed:
-            prompt_parts.append("【剛才的見聞】\n" + "\n".join(f"- {o}" for o in observed))
-        prompt_parts.append("現在決定你的下一步。")
+            prompt_parts.append(
+                "[What you just witnessed]\n" + "\n".join(f"- {o}" for o in observed)
+            )
+        prompt_parts.append("Now decide your next move.")
 
         decision = (await self.decision_agent.run("\n\n".join(prompt_parts))).output
 
@@ -75,7 +78,7 @@ class NpcMind:
         if not result.ok:
             reasons = "；".join(result.problems)
             self.memory.remember(
-                f"我試著「{decision.intent}」但沒有成功（{reasons}）", 3, now
+                f'I tried to "{decision.intent}" but failed ({reasons})', 3, now
             )
 
         return max(1, result.duration_minutes) + decision.wake_in_minutes

@@ -1,0 +1,89 @@
+name: manor
+start_time: "1200-09-03T14:00"
+
+locations:
+  study:
+    name: Study
+    description: A study under a film of dust, walls lined with bookshelves, afternoon light slanting through a stained-glass window.
+    size: [9, 9]
+    blocked:
+      - [4, 4]   # the great desk
+      - [8, 8]   # the iron cabinet
+    landmarks:
+      desk:
+        anchor: [4, 4]
+        description: A great carved desk with a small drawer at its corner.
+      cabinet:
+        anchor: [8, 8]
+        description: A locked iron cabinet; the keyhole looks new.
+    exits:
+      hall_door:
+        to: hall
+        position: [0, 4]
+        arrival: [7, 1]
+
+  hall:
+    name: Entrance Hall
+    description: A high-ceilinged hall with checkered black-and-white tiles and faded family portraits on the walls.
+    size: [8, 6]
+    exits:
+      study_door:
+        to: study
+        position: [7, 1]
+        arrival: [0, 4]
+
+entities:
+  - id: hero
+    kind: character
+    name: Vera the Guest
+    description: A woman invited to the manor who has begun to suspect the place.
+    tags: [player]
+    location: hall
+    tile: [2, 3]
+    props:
+      hp: 30
+
+  - id: butler
+    kind: character
+    name: Hobben the Butler
+    description: An expressionless, meticulous old butler who always appears just when you want to be alone.
+    location: hall
+    tile: [5, 3]
+    props:
+      hp: 30
+    mind:
+      long_term:
+        - I have served this family for forty years; the master's secrets stay sealed with me.
+        - No outsider touches the iron cabinet in the study — the master's strict order.
+        - I am unfailingly polite, but I will block any overstep.
+      plans:
+        - Attend to the guest in the hall and watch her movements
+        - Never leave a guest alone in the study for long
+
+  - id: desk_key
+    kind: item
+    name: Brass Key
+    description: A small brass key, the kind that opens some cabinet.
+    container: drawer
+
+  - id: drawer
+    kind: prop
+    name: Desk Drawer
+    description: The small drawer at the desk's corner, left ajar.
+    location: study
+    tile: [4, 4]
+
+  - id: cabinet
+    kind: prop
+    name: Iron Cabinet
+    description: A locked iron cabinet that seems to hide something.
+    location: study
+    tile: [8, 8]
+    props:
+      locked: true
+
+  - id: ledger
+    kind: item
+    name: Ledger
+    description: A black ledger with no title on its cover.
+    container: cabinet

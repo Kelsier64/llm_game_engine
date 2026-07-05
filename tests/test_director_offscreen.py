@@ -80,7 +80,7 @@ async def test_returning_npc_records_idle_gap(world: WorldState):
     await mind.take_turn(engine)
 
     assert mind.offscreen_since is None
-    assert any("日常作息" in m.text for m in mind.memory.episodic)
+    assert any("usual routine" in m.text for m in mind.memory.episodic)
 
 
 async def test_director_injects_environment_event(world: WorldState):

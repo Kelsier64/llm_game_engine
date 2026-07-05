@@ -11,13 +11,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from engine.core.effects import Effect, MoveTo, Speak, Transfer
+from engine.core.effects import Custom, Effect, MoveTo, Speak, Transfer
+from engine.core.entity import KIND_CHARACTER
 from engine.core.pathfind import astar
 from engine.core.world import WorldState
 
 # An utterance that is nothing but a bracketed stage direction, e.g.
-# "（向亞拉岡點點頭）" — an action smuggled into speech.
-_STAGE_DIRECTION = re.compile(r"^[（(【\[].*[）)】\]]$", re.DOTALL)
+# "(nods at Aragorn)" or "*waves*" — an action smuggled into speech. Keeps
+# the CJK bracket forms too, since models occasionally emit them regardless
+# of the game language.
+_STAGE_DIRECTION = re.compile(r"^([（(【\[].*[）)】\]]|\*.*\*)$", re.DOTALL)
 
 
 @dataclass
@@ -35,8 +38,11 @@ def expand_effects(
     if actor is None:
         result.problems.append(f"unknown actor: {actor_id}")
         return result
+    if actor.props.get("dead"):
+        result.problems.append(f"{actor.name} is dead and can no longer act")
+        return result
     if actor.location_id is None or actor.tile is None:
-        result.problems.append(f"{actor.name} 不在任何地點，無法行動")
+        result.problems.append(f"{actor.name} is nowhere and cannot act")
         return result
 
     cur_loc: str = actor.location_id
@@ -50,8 +56,21 @@ def expand_effects(
         loc = world.space.location(cur_loc)
         path = astar(loc, cur_tile, target)
         if path is None:
-            result.problems.append(f"從 {cur_tile} 到 {target} 沒有可行路徑")
+            result.problems.append(f"no walkable path from {cur_tile} to {target}")
             return False
+        # Never end a walk standing inside another character: stop one short.
+        if (
+            len(path) > 1
+            and path[-1] == target
+            and any(
+                e.kind == KIND_CHARACTER
+                and e.id != actor_id
+                and e.location_id == cur_loc
+                and e.tile == target
+                for e in world.entities.values()
+            )
+        ):
+            path = path[:-1]
         for step in path[1:]:
             result.effects.append(
                 MoveTo(entity_id=actor_id, location_id=cur_loc, tile=step)
@@ -82,7 +101,7 @@ def expand_effects(
                     )
                     if exit_ is None:
                         result.problems.append(
-                            f"{loc.name} 沒有通往 {effect.location_id} 的出口"
+                            f"{loc.name} has no exit leading to {effect.location_id}"
                         )
                         continue
                     if not walk_to(exit_.position):
@@ -102,24 +121,31 @@ def expand_effects(
                 if entity is None:
                     result.problems.append(f"unknown entity: {effect.entity_id}")
                     continue
-                # Taking from another holder needs their consent (a role
-                # interaction), not a silent transfer.
-                if (
-                    effect.to_container_id == actor_id
-                    and entity.container_id is not None
-                    and entity.container_id != actor_id
+                # Taking an item held by another *person* needs their consent
+                # (a role interaction). Taking from an inanimate container
+                # (drawer, chest) is fine — you just reach in.
+                if effect.to_container_id == actor_id and entity.container_id not in (
+                    None,
+                    actor_id,
                 ):
                     holder = world.get(entity.container_id)
-                    result.problems.append(
-                        f"{entity.name} 由 {holder.name} 持有，無法直接拿取；"
-                        "需要與對方互動"
-                    )
-                    continue
-                # Walk to the item if it's on the ground somewhere here.
-                if entity.is_placed():
+                    if holder.kind == KIND_CHARACTER:
+                        result.problems.append(
+                            f"{entity.name} is held by {holder.name} and cannot simply be taken; "
+                            "interact with them instead"
+                        )
+                        continue
+                    if holder.props.get("locked"):
+                        result.problems.append(
+                            f"{holder.name} is locked; unlock it first to take out {entity.name}"
+                        )
+                        continue
+                # Walk to the item — whether it lies on the ground or sits
+                # inside a container here, its resolved position is where to go.
+                if effect.to_container_id == actor_id and entity.container_id != actor_id:
                     pos = position_of(effect.entity_id)
                     if pos is None or pos[0] != cur_loc:
-                        result.problems.append(f"{entity.name} 不在你所在的地點")
+                        result.problems.append(f"{entity.name} is not at your location")
                         continue
                     if not walk_to(pos[1]):
                         continue
@@ -128,7 +154,7 @@ def expand_effects(
                     cpos = position_of(effect.to_container_id)
                     if cpos is None or cpos[0] != cur_loc:
                         result.problems.append(
-                            f"目標容器 {effect.to_container_id} 不在你所在的地點"
+                            "target container " f"{effect.to_container_id} is not at your location"
                         )
                         continue
                     if not walk_to(cpos[1]):
@@ -149,9 +175,10 @@ def expand_effects(
                 utterance = effect.utterance.strip()
                 if not utterance or _STAGE_DIRECTION.fullmatch(utterance):
                     result.problems.append(
-                        f"speak 只能包含實際說出口的話；「{effect.utterance}」"
-                        "是動作或舞台指示，寫進 summary_note 即可，"
-                        "不說話就不要提案 speak"
+                        f'speak is only for words said aloud; "{effect.utterance}" '
+                        "is an action or stage direction — put it in the "
+                        "summary_note instead, and don't propose speak when "
+                        "nothing is spoken"
                     )
                     continue
                 # A dangling target_id would poison the canonical log. If the
@@ -162,6 +189,56 @@ def expand_effects(
                     and effect.target_id not in world.entities
                 ):
                     effect = effect.model_copy(update={"target_id": None})
+                elif effect.target_id is not None and effect.target_id != actor_id:
+                    # A real entity that isn't here can't be spoken to — the
+                    # speaker (often the player) may not have noticed they left.
+                    target = world.get(effect.target_id)
+                    tpos = position_of(effect.target_id)
+                    if tpos is None or tpos[0] != cur_loc:
+                        result.problems.append(
+                            f"{target.name} ({effect.target_id}) is not here "
+                            "and cannot hear these words; if the character "
+                            "still wants to speak (to themselves or calling "
+                            "out), use speak without a target_id and state "
+                            "clearly in the summary_note that the person is "
+                            "absent"
+                        )
+                        continue
+                    if target.props.get("dead"):
+                        result.problems.append(
+                            f"{target.name} is dead and will never respond; "
+                            "if the character still wants to speak to the "
+                            "corpse or to themselves, use speak without a "
+                            "target_id and state clearly in the summary_note "
+                            "that the person is dead"
+                        )
+                        continue
+                result.effects.append(effect)
+            case Custom():
+                # A custom act can only reach entities that are actually here.
+                # Naming an absent character (e.g. shoving a barkeep who stayed
+                # in the tavern) would let the log assert an interaction that
+                # never happened — the same failure the speak guard prevents.
+                absent = next(
+                    (
+                        world.get(eid).name
+                        for eid in effect.entity_ids
+                        if eid != actor_id
+                        and eid in world.entities
+                        and world.get(eid).kind == KIND_CHARACTER
+                        and (
+                            (p := position_of(eid)) is None or p[0] != cur_loc
+                        )
+                    ),
+                    None,
+                )
+                if absent is not None:
+                    result.problems.append(
+                        f"{absent} is not here, so this act cannot reach "
+                        "them; a custom effect can only involve entities "
+                        "that are present"
+                    )
+                    continue
                 result.effects.append(effect)
             case _:
                 result.effects.append(effect)

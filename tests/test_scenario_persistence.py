@@ -22,7 +22,7 @@ def test_load_demo_scenario():
 def test_scenario_seeds_npc_minds():
     scenario = load_scenario(DEMO)
     seed = scenario.npc_seeds["hunter"]
-    assert any("狩獵" in mem for mem in seed.long_term)
+    assert any("hunted" in mem for mem in seed.long_term)
     assert seed.plans  # the hunter starts with a plan, not a blank slate
     assert "hero" not in scenario.npc_seeds  # the player has no seeded mind
 
