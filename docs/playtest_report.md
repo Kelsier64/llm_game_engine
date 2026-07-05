@@ -37,6 +37,49 @@
 
 ---
 
+## 第五輪 — 雙 playtester 壓力測試：自由度邊界 × 一致性漏洞（Phase 7）
+
+> 方法：兩個 playtester subagent 並行，各自設計意圖序列跑真實模型：一個衝撞自由度邊界
+> （custom 狀態漂移、環境改造、非常規解法、合理性審查光譜），一個專攻帳目一致性
+> （經濟守恆、長對話、矛盾前提、死亡邊界、多步原子性）。共約 20 個探測場景。
+> 本輪修復 **P11**（幽靈成功），其餘發現記錄為待辦。測試套件 70 → **72**（全綠）。
+
+### 修復
+
+**P11 — 幽靈成功：純 custom 聲稱狀態變化，敘事說成功、狀態沒動、假 note 污染 NPC 感知。**
+莊園聲東擊西後「去書房拿鑰匙」：模型提交純 `Custom("...takes the brass key")`，無
+`Transfer`，鑰匙留在抽屜，但 narration 與 note 都聲稱拿到（3/3 重現）；假 note 經
+`PerceptionService` 原文廣播，管家下一回合指控一場沒發生過的偷竊（連鎖幻覺）。
+
+修復：`resolve/pipeline.py` 的 `_review_customs` 升級為 `_review_step` ——審查小模型
+同時拿到 custom 描述、該步 `summary_note` 與展開後的完整效果清單，除合理性外並回報
+`unbacked_claims`（聲稱了但無效果背書的狀態變化：取物需 transfer、移動需 move_to、
+開鎖需 set_prop、傷害/付款需 modify_num…）；一有未背書聲稱即整計畫拒絕，理由回饋
+proposer 重提（沿用 rejection-as-correction 機制）。明確措辭為「嘗試」的行為不需背書，
+不影響誠實失敗敘事。schema：`PlausibilityVerdict` 增 `unbacked_claims`；prompt 同步
+（`PLAUSIBILITY_INSTRUCTIONS` 改為雙重判斷；`PROPOSER_INSTRUCTIONS` 增「不得聲稱效果
+未執行的結果」）。測試：`test_ghost_claim_rejected_by_audit`、
+`test_audit_rejection_feeds_back_and_corrected_retry_commits`。
+
+### 待辦（本輪發現、尚未修復）
+
+| # | 問題 | 嚴重度 | 根因位置 |
+|---|------|--------|----------|
+| B1 | 屍體無法搜刮：consent guard 不排除 `dead`，與 proposer prompt 自述矛盾 | 高（一行修） | `resolve/expand.py:132` |
+| B2 | 「偷了就跑」單一多步計畫繞過目擊：`_npc_is_offscreen` 用 catch-up 當下玩家位置判斷，被喚醒目擊者遭靜默降級 schedule mode | 高（可利用） | `api.py:241-248` |
+| A2 | 自訂約束 prop（`bound` 等）無引擎裁決，MoveTo/Transfer 照過，全靠模型自律 | 中 | `resolve/expand.py`、`core/world.py` 驗證層 |
+| A3 | 經濟守恆無保證：(1) 0 元被收費（`min=0` clamp 默默吸收、對側照加）；(2) 幽靈續杯（唯一 ale 實體，續杯只動錢不生新實體） | 中 | `core/world.py` ModifyNum 驗證；`llm/prompts.py` 無補貨規則 |
+| A4 | 拒絕/承諾滾出 6 事件視窗後可被假前提翻案（Gorm 特價案例） | 中 | `resolve/view.py:76` limit=6；NPC 記憶未強制記錄拒絕/承諾 |
+| F3 | summary_note 偶發自相矛盾（「用鑰匙開鎖後又砸鎖」）——P11 的 note 審計應已順帶覆蓋，待驗證 | 低 | `resolve/pipeline.py:_narrate_success` |
+
+### 本輪確認乾淨的部分（回歸基準）
+
+不可變地形邊界（砸鎖/推桌堵門 4 次重跑誠實處理）、plausibility 校準（撬鎖 4/4 一致、
+召龍/飛簷穩定被拒）、多步原子性（鎖櫃複合意圖乾淨降級零污染）、死亡規則全流程、
+單回合偷竊目擊、轉帳配對簽名、非常規解法真湧現（酒館說書換酒、森林談判避戰）。
+
+---
+
 ## 第一輪 — 破斧酒館：社交與交易
 
 7 步意圖：走到吧台 → 打招呼問酒 → 點麥酒 → 付錢 → 喝一口 → 搭訕醉漢 → 請醉漢喝一杯。

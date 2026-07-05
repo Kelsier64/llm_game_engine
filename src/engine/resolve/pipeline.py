@@ -182,8 +182,12 @@ class ResolvePipeline:
             if expansion.problems:
                 return [], expansion.problems
 
-            verdict_problem = await self._review_customs(
-                actor_id, render_actor_view(fork, actor_id), expansion.effects, fork
+            verdict_problem = await self._review_step(
+                actor_id,
+                render_actor_view(fork, actor_id),
+                step.summary_note,
+                expansion.effects,
+                fork,
             )
             if verdict_problem:
                 return [], [verdict_problem]
@@ -208,21 +212,41 @@ class ResolvePipeline:
             )
         return ready, []
 
-    async def _review_customs(
-        self, actor_id: str, view: str, effects: list, world: WorldState
+    async def _review_step(
+        self, actor_id: str, view: str, note: str, effects: list, world: WorldState
     ) -> str | None:
+        """Plausibility review + bookkeeping audit for steps with Custom effects.
+
+        The audit closes the "ghost success" hole: a Custom whose description
+        (or the step's note) claims a state change — took the key, walked to
+        the study — that no structured effect performs would otherwise commit
+        as pretty narration over unmoved state, and the false note would feed
+        every bystander's perception as fact.
+        """
         customs = [e for e in effects if isinstance(e, Custom)]
         if not customs:
             return None
         actor = world.get(actor_id)
         described = "\n".join(f"- {c.description}" for c in customs)
+        committed = "\n".join(f"- {e.model_dump_json()}" for e in effects)
         prompt = (
             f"[World context]\n{view}\n\n"
-            f"[Custom effect {actor.name} wants to achieve]\n{described}"
+            f"[Custom effect {actor.name} wants to achieve]\n{described}\n\n"
+            f"[Step log note]\n{note}\n\n"
+            f"[Structured effects that will actually be committed]\n{committed}"
         )
         verdict = (await self.agents.plausibility.run(prompt)).output
         if not verdict.allowed:
             return f"custom effect failed the plausibility review: {verdict.reason}"
+        if verdict.unbacked_claims:
+            claims = "; ".join(verdict.unbacked_claims)
+            return (
+                "the step's description/note claims outcomes its effects don't "
+                f"perform: {claims}. Add the matching effect (transfer for "
+                "taking, move_to for going, set_prop for unlocking, modify_num "
+                "for damage or payment, destroy for breaking) or reword the "
+                "description and note as a mere attempt"
+            )
         return None
 
     async def _narrate_success(

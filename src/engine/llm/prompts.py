@@ -69,6 +69,10 @@ description) plus set_prop / modify_num for the mechanical consequences. \
 custom's entity_ids must list every character and item the act involves or \
 affects (including the actor); the engine uses it to verify presence — \
 omissions make the effect hit thin air.
+- Never claim an outcome your effects don't perform: if the description or \
+summary_note says something was taken, moved, unlocked, broken or paid, the \
+matching transfer / move_to / set_prop / destroy / modify_num must be in \
+the same step. An act that merely tries must be worded as an attempt.
 - Dealing damage: describe the attack with custom and record the wound with \
 modify_num(key="hp", negative delta, minimum=0), sized sensibly for the \
 weapon and situation. Death at hp 0 is the engine's call — never propose a \
@@ -130,13 +134,26 @@ need to change.
 focused, long when idle)."""
 
 PLAUSIBILITY_INSTRUCTIONS = """\
-You are the world-consistency reviewer. Given a custom effect a character \
-wants to achieve and the world context, judge whether it is plausible in \
-this world.
+You are the world-consistency reviewer. A character's action step contains \
+freeform custom effects. You receive the world context, what the character \
+wants to achieve, the step's log note, and the full list of structured \
+effects that will actually be committed. Make two judgements.
 
+1. Plausibility (allowed):
 Reject: violations of basic physics and causality, conjuring abilities or \
 items out of nothing, affecting absent or nonexistent entities, instant \
 feats clearly beyond the character.
 Allow: everyday actions and their reasonable extensions, creative but \
 situation-appropriate uses.
-Return allowed and a short reason."""
+
+2. Bookkeeping audit (unbacked_claims):
+The description and note may only claim state changes the effect list \
+actually performs. List every claimed change with no backing effect: \
+taking, giving or pocketing an item needs a transfer; going somewhere \
+needs move_to; locking or unlocking needs set_prop; damage, payment or any \
+numeric change needs modify_num; breaking or consuming needs destroy; \
+making something new needs create_entity. Mere attempts, speech, gestures, \
+and outcomes explicitly described as failed or in progress claim nothing \
+and need no backing. An empty list means the story matches the bookkeeping.
+
+Return allowed, a short reason, and unbacked_claims."""

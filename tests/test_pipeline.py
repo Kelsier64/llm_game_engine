@@ -13,7 +13,11 @@ from engine.resolve.view import render_recent_events
 
 
 def make_agents(
-    proposer_model, narration: str = "敘事。", allowed: bool = True, reason: str = ""
+    proposer_model,
+    narration: str = "敘事。",
+    allowed: bool = True,
+    reason: str = "",
+    unbacked: list[str] | None = None,
 ) -> AgentSet:
     return AgentSet(
         proposer=Agent(
@@ -21,7 +25,13 @@ def make_agents(
         ),
         narrator=Agent(TestModel(custom_output_text=narration), output_type=str),
         plausibility=Agent(
-            TestModel(custom_output_args={"allowed": allowed, "reason": reason}),
+            TestModel(
+                custom_output_args={
+                    "allowed": allowed,
+                    "reason": reason,
+                    "unbacked_claims": unbacked or [],
+                }
+            ),
             output_type=PlausibilityVerdict,
         ),
     )
@@ -544,6 +554,58 @@ async def test_custom_rejected_by_plausibility(world: WorldState):
     assert not result.ok
     assert any("plausibility" in p for p in result.problems)
     assert len(world.log.events) == 1  # nothing was committed
+
+
+async def test_ghost_claim_rejected_by_audit(world: WorldState):
+    # A Custom that *claims* the sword was taken, with no transfer to back it
+    # — the exact "ghost success" shape from the manor playtest.
+    ghost = {
+        "effects": [
+            {
+                "type": "custom",
+                "description": "亞拉岡拿走了鐵劍。",
+                "entity_ids": ["hero", "sword"],
+            }
+        ],
+        "summary_note": "Aragorn took the iron sword.",
+        "duration_minutes": 1,
+    }
+    agents = make_agents(
+        proposer_stub(ghost), unbacked=["taking the iron sword has no transfer effect"]
+    )
+    pipeline = ResolvePipeline(world, agents)
+    result = await pipeline.resolve("hero", "拿走鐵劍")
+
+    assert not result.ok
+    assert any("claims outcomes" in p for p in result.problems)
+    assert world.get("sword").container_id is None  # sword never moved
+    assert len(world.log.events) == 1  # nothing was committed
+
+
+async def test_audit_rejection_feeds_back_and_corrected_retry_commits(
+    world: WorldState,
+):
+    ghost = {
+        "effects": [
+            {
+                "type": "custom",
+                "description": "亞拉岡拿走了鐵劍。",
+                "entity_ids": ["hero", "sword"],
+            }
+        ],
+        "summary_note": "Aragorn took the iron sword.",
+        "duration_minutes": 1,
+    }
+    # Retry proposes a real transfer (no Custom → audit not consulted).
+    agents = make_agents(
+        proposer_stub(ghost, PICKUP),
+        unbacked=["taking the iron sword has no transfer effect"],
+    )
+    pipeline = ResolvePipeline(world, agents)
+    result = await pipeline.resolve("hero", "拿走鐵劍")
+
+    assert result.ok
+    assert world.get("sword").container_id == "hero"
 
 
 async def test_taking_held_item_is_rejected(world: WorldState):
