@@ -30,19 +30,32 @@ uv run python -m engine.io.cli scenarios/demo.yaml   # play (needs Azure creds i
 - Commit convention: one commit per development phase, straight to `main`,
   titled `Phase N: <summary>`.
 
-## Playtesting with the subagent
+## Subagents (division of labor)
 
-Use the **playtester** subagent (`.claude/agents/playtester.md`) for any
-"try it out / verify a feature / regression-test a fix / stress a play
-style" request: launch it via the Agent tool with `subagent_type:
-playtester`. It designs intent sequences (or new scenarios), runs them
-against the live model, captures full transcripts, and returns a findings
-report with root-cause locations — it does **not** modify engine code;
-apply fixes in the main thread from its report. It already knows the
-harness pattern, the watch-list of historical bug classes, and which
-behaviors are accepted by design (don't re-litigate those). Prefer it over
-inline playtesting to keep the main context small; playtest inline only
-when iterating tightly on a fix you just made.
+Three subagents in `.claude/agents/`; launch via the Agent tool with the
+matching `subagent_type`. None of them modifies engine code — fixes always
+land in the main thread.
+
+- **scenario-designer** — authors new scenario YAMLs from a theme or
+  feature-coverage request, validates them offline (loader + geometry +
+  pathing, no API key), and returns a design brief with a suggested
+  playtest plan. Use for "design a scenario / level about X".
+- **player** — experience feedback. Plays a scenario adaptively in several
+  play styles (explorer, thief, chaos agent...) against the live model and
+  returns rubric scores, ranked experience improvements, and a symptom
+  list for handoff — no root-causing. Use for "try playing it / how does
+  it feel", especially on a fresh scenario-designer output.
+- **playtester** — QA and diagnosis. Runs fixed intent sequences against
+  the live model, captures transcripts, and root-causes anomalies to
+  file:line. Use for "verify this feature / regression-test this fix /
+  stress this play style". It knows the harness pattern, the historical
+  bug watch-list, and the accepted-by-design list (don't re-litigate
+  those).
+
+Prefer subagents over inline playtesting to keep the main context small;
+playtest inline only when iterating tightly on a fix you just made. Typical
+chain for new content: scenario-designer → player → fix in main thread →
+playtester to regression-test.
 
 ## Core invariants (read before changing anything)
 

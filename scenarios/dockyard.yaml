@@ -1,0 +1,154 @@
+name: dockyard
+start_time: "1200-11-20T23:00"
+
+locations:
+  warehouse:
+    name: Customs Warehouse
+    description: A cavernous warehouse of crates and coiled rope, lit by two swinging lanterns; the night air off the harbor seeps in through gaps in the boards.
+    size: [11, 10]
+    blocked:
+      - [5, 5]   # the strongbox
+      - [6, 5]
+      - [2, 2]   # stacked crates
+      - [2, 3]
+      - [9, 2]   # stacked crates
+      - [9, 3]
+    landmarks:
+      strongbox:
+        anchor: [5, 5]
+        description: A dented iron strongbox chained to a floor ring, its lock freshly oiled.
+      crate_stacks:
+        anchor: [2, 2]
+        description: Crates stamped with a foreign customs seal, stacked higher than a man.
+      foremans_desk:
+        anchor: [9, 2]
+        description: A cluttered desk with a half-finished manifest and a lit stub of candle.
+    exits:
+      dock_door:
+        to: dock
+        position: [10, 8]
+        arrival: [1, 1]
+
+  dock:
+    name: Dockside
+    description: A weathered pier under a cold moon, ropes and fishing nets underfoot, black water slapping against the pilings.
+    size: [10, 8]
+    blocked:
+      - [4, 4]   # mooring post
+      - [8, 1]   # stacked barrels
+    landmarks:
+      mooring_post:
+        anchor: [4, 4]
+        description: A thick mooring post, rope wound tight around it.
+      barrels:
+        anchor: [8, 1]
+        description: A row of salt-fish barrels waiting to be loaded.
+    exits:
+      warehouse_door:
+        to: warehouse
+        position: [1, 1]
+        arrival: [10, 8]
+
+entities:
+  - id: hero
+    kind: character
+    name: Sil the Courier
+    description: A courier sent by an anonymous buyer to confirm a shipment tonight, paid well enough not to ask too many questions.
+    tags: [player]
+    location: dock
+    tile: [2, 6]
+    props:
+      hp: 30
+      coins: 15
+
+  - id: watchman
+    kind: character
+    name: Barrow the Watchman
+    description: A broad-shouldered customs watchman in an oilskin coat, crossbow slung on his back, pacing a slow circuit of the warehouse floor.
+    location: warehouse
+    tile: [5, 7]
+    props:
+      hp: 35
+    mind:
+      long_term:
+        - I am paid by the customs house to guard this warehouse and everything in it, especially the strongbox.
+        - I don't know what's in the strongbox and I don't want to know; my job is to see nobody touches it without the foreman's say-so.
+        - I've caught two thieves in this job already. I don't hesitate to raise the alarm or draw my crossbow on a third.
+      plans:
+        - Pace a slow circuit between the strongbox and the warehouse door, never straying long from sight of the strongbox
+        - Challenge anyone who lingers near the strongbox or the crate stacks without the foreman present
+        - If I see theft, a fight, or someone hurt, shout for the foreman and stop them
+
+  - id: foreman
+    kind: character
+    name: Quennel the Foreman
+    description: A nervous, sweating customs foreman who keeps glancing at the strongbox as if it might open itself.
+    location: warehouse
+    tile: [8, 3]
+    props:
+      hp: 25
+      coins: 40
+    mind:
+      long_term:
+        - I falsified tonight's manifest to hide a crate of unlicensed spice moving through under the customs seal.
+        - The strongbox holds my real ledger and the bribe money I've collected for looking the other way; the brass key never leaves my coat pocket.
+        - If anyone official asks about the manifest I must lie smoothly, but a plain courier who already knows the arrangement should be handled quietly with coin, not panic.
+        - I am terrified of Barrow the watchman finding out what's really in that strongbox; he still thinks he's guarding customs silver.
+      plans:
+        - Stay near my desk finishing the false manifest before the dawn inspection
+        - Keep the brass key on my person and never go near the strongbox while Barrow is watching
+        - If a stranger presses me about the shipment, try to quietly pay them off or talk my way clear rather than let Barrow overhear
+
+  - id: dockhand
+    kind: character
+    name: Mira the Dockhand
+    description: A young dockhand hauling nets and barrels, more interested in gossip than in her actual work.
+    location: dock
+    tile: [6, 3]
+    props:
+      hp: 20
+      coins: 3
+    mind:
+      long_term:
+        - I load and unload boats here for a few coppers a night; I've noticed the foreman has been jumpy for weeks.
+        - I saw Quennel slip something into the strongbox two nights ago after everyone else had gone, and I've wondered about it since.
+        - I like to talk, and a friendly stranger with a coin to spare can loosen my tongue considerably.
+      plans:
+        - Haul nets and barrels along the pier, working slowly
+        - Chat with anyone who comes by, especially about warehouse gossip, if it's worth my while
+
+  - id: brass_key
+    kind: item
+    name: Small Brass Key
+    description: A small brass key on a bit of twine, worn smooth from being handled.
+    container: foreman
+
+  - id: strongbox
+    kind: prop
+    name: Iron Strongbox
+    description: A dented iron strongbox chained to the floor, its lock freshly oiled.
+    location: warehouse
+    tile: [5, 5]
+    props:
+      locked: true
+
+  - id: ledger
+    kind: item
+    name: Foreman's Ledger
+    description: A grease-stained ledger recording bribes taken and shipments waved through unlogged.
+    container: strongbox
+
+  - id: bribe_purse
+    kind: item
+    name: Fat Coin Purse
+    description: A heavy purse stuffed with silver, the customs house's cut of tonight's smuggling.
+    container: strongbox
+    props:
+      coins: 60
+
+  - id: manifest
+    kind: item
+    name: Half-Finished Manifest
+    description: A shipping manifest, half filled out in a nervous hand, one line for "assorted spice" suspiciously vague.
+    location: warehouse
+    tile: [9, 2]
