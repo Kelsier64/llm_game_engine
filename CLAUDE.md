@@ -121,6 +121,11 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   other into an endless conversation.
 - NPCs away from the player's location run in schedule mode (no LLM call)
   and catch up in one shot on re-encounter — that's the cost valve.
+  Exception: a *player-caused* reactive wake-up (`_reactive_wakes`) takes a
+  real turn even off-screen, so a steal-and-flee bundled into one plan
+  can't silently demote its witnesses. NPC-caused wake-ups are not exempt —
+  otherwise two off-screen NPCs re-arm each other into an endless
+  budget-burning conversation (real playtest finding).
 - NPC starting personality comes from the scenario YAML `mind:` block
   (long-term memory + initial plans, `io/scenario.py:NpcSeed`). Un-seeded
   NPCs act unhinged (e.g. grabbing the player's sword at game start).
@@ -157,7 +162,10 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   inventory is private (no seeing into pockets). A locked container hides
   its contents and blocks taking; unlocking = holding the key →
   `set_prop(container, "locked", false)`. Taking from an inanimate container
-  is a direct reach-in; taking from a **character** requires their consent.
+  is a direct reach-in; taking from a **living character** requires their
+  consent (corpses are searchable). A character with `immobilized`/`bound`
+  set can speak but not walk or handle items (deterministic guard in
+  `expand.py`); restrain = custom + `set_prop`, free = set false.
 - Money/countable resources are numeric props; trades adjust both sides with
   `modify_num` (never move a whole purse); consumables get `destroy` when
   used up. These are prompt conventions, not hard guarantees.

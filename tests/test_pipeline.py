@@ -556,6 +556,63 @@ async def test_custom_rejected_by_plausibility(world: WorldState):
     assert len(world.log.events) == 1  # nothing was committed
 
 
+async def test_looting_a_corpse_is_allowed(world: WorldState):
+    # The consent guard is for the living: a corpse admits objective handling
+    # (searching, taking) like any inanimate container.
+    from engine.core import CreateEntity, Entity, Transfer
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(
+                    id="npc",
+                    kind="character",
+                    name="老獵人",
+                    location_id="forest",
+                    tile=(3, 7),
+                    props={"dead": True},
+                )
+            )
+        ],
+    )
+    world.commit("$system", [Transfer(entity_id="sword", to_container_id="npc")])
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(PICKUP)))
+    result = await pipeline.resolve("hero", "搜刮屍體，拿走鐵劍")
+
+    assert result.ok
+    assert world.get("sword").container_id == "hero"
+
+
+async def test_immobilized_actor_cannot_move_or_take(world: WorldState):
+    from engine.core import SetProp
+
+    world.commit(
+        "$system", [SetProp(entity_id="hero", key="immobilized", value=True)]
+    )
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(PICKUP)))
+    result = await pipeline.resolve("hero", "撿起鐵劍")
+
+    assert not result.ok
+    assert any("bound" in p for p in result.problems)
+    assert world.get("sword").container_id is None
+
+
+async def test_immobilized_actor_can_still_speak(world: WorldState):
+    from engine.core import SetProp
+
+    world.commit("$system", [SetProp(entity_id="hero", key="bound", value=True)])
+    shout = {
+        "effects": [{"type": "speak", "entity_id": "hero", "utterance": "救命！"}],
+        "summary_note": "亞拉岡大喊救命。",
+        "duration_minutes": 0,
+    }
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(shout)))
+    result = await pipeline.resolve("hero", "大喊救命")
+
+    assert result.ok
+
+
 async def test_ghost_claim_rejected_by_audit(world: WorldState):
     # A Custom that *claims* the sword was taken, with no transfer to back it
     # — the exact "ghost success" shape from the manor playtest.

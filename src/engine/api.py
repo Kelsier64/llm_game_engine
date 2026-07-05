@@ -46,6 +46,12 @@ class GameEngine:
         self.npcs: dict[str, NpcMind] = {}
         self.director: Director | None = None
         self._subscribers: list[EventSubscriber] = [self.perception.on_event]
+        # NPCs whose next wake-up is *reactive* (they were addressed, affected
+        # or witnessed something salient). A reactive wake gets a real turn
+        # even if the player has already left the room — otherwise a
+        # steal-and-flee bundled into one plan demotes every witness to
+        # schedule mode and the theft goes unanswered.
+        self._reactive_wakes: set[str] = set()
         if save is not None:
             # Persist any events the save file doesn't have yet (genesis on a
             # fresh world; nothing after a replayed load).
@@ -119,6 +125,13 @@ class GameEngine:
             npc = self.world.entities.get(npc_id)
             if npc is not None and not npc.props.get("dead"):
                 self.scheduler.schedule(self.world.clock.now, npc_id)
+                # Only *player-caused* salience earns the off-screen
+                # exemption. If NPC-to-NPC chatter armed it too, two NPCs
+                # out of the player's sight would re-arm each other every
+                # turn and burn LLM budget forever — exactly the endless
+                # conversation the schedule-mode valve exists to prevent.
+                if event.actor_id == self.player_id:
+                    self._reactive_wakes.add(npc_id)
 
     async def submit_intent(
         self, actor_id: str, intent: str, advance_clock: bool = True
@@ -282,9 +295,15 @@ class GameEngine:
 
             mind = self.npcs.get(key)
             npc = self.world.entities.get(key)
+            reactive = key in self._reactive_wakes
+            self._reactive_wakes.discard(key)
             if mind is None or npc is None or npc.props.get("dead"):
                 continue  # detached, destroyed, or dead — never wakes again
-            if self._npc_is_offscreen(key):
+            # A reactive wake (spoken to, robbed, watched someone bolt) takes
+            # a real turn even when the player has moved on: the witness of a
+            # grab-and-run must not be silently demoted to schedule mode just
+            # because the thief is already in the next room.
+            if not reactive and self._npc_is_offscreen(key):
                 mind.mark_offscreen(wake_at)
                 self.scheduler.schedule(
                     self.world.clock.now + timedelta(minutes=60), key

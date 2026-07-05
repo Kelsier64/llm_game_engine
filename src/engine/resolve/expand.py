@@ -84,7 +84,23 @@ def expand_effects(
         except KeyError:
             return None
 
+    # A restrained character (tied up, pinned) keeps their voice but loses
+    # their legs and hands: no walking, no taking/giving/dropping — a
+    # deterministic backstop so "bound" survives beyond the narration that
+    # created it. Freeing = set_prop immobilized/bound false (by the captor,
+    # a helper, or a plausibility-reviewed struggle).
+    restrained = bool(actor.props.get("immobilized") or actor.props.get("bound"))
+
     for effect in effects:
+        if restrained and (
+            (effect.type == "move_to" and effect.entity_id == actor_id)
+            or effect.type == "transfer"
+        ):
+            result.problems.append(
+                f"{actor.name} is bound and cannot walk or handle items; "
+                "getting free comes first"
+            )
+            continue
         match effect:
             case MoveTo() if effect.entity_id == actor_id:
                 if effect.location_id == cur_loc:
@@ -121,15 +137,16 @@ def expand_effects(
                 if entity is None:
                     result.problems.append(f"unknown entity: {effect.entity_id}")
                     continue
-                # Taking an item held by another *person* needs their consent
-                # (a role interaction). Taking from an inanimate container
-                # (drawer, chest) is fine — you just reach in.
+                # Taking an item held by another *living* person needs their
+                # consent (a role interaction). Taking from an inanimate
+                # container (drawer, chest) — or searching a corpse — is
+                # fine — you just reach in.
                 if effect.to_container_id == actor_id and entity.container_id not in (
                     None,
                     actor_id,
                 ):
                     holder = world.get(entity.container_id)
-                    if holder.kind == KIND_CHARACTER:
+                    if holder.kind == KIND_CHARACTER and not holder.props.get("dead"):
                         result.problems.append(
                             f"{entity.name} is held by {holder.name} and cannot simply be taken; "
                             "interact with them instead"

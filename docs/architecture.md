@@ -238,10 +238,15 @@ Key properties:
   tile path; cross-location moves route via the exit (walk to exit position,
   cross, walk to arrival-side target). Destination occupied by another
   character → stop one tile short.
-- **Transfer guards** — taking from another *character* is rejected
-  (requires their consent via interaction); taking from a locked container
-  is rejected (unlock first); pick-up/put-in auto-walks the actor to the
-  item/container; drops default to the actor's current tile.
+- **Transfer guards** — taking from another *living* character is rejected
+  (requires their consent via interaction; corpses are searchable like any
+  container); taking from a locked container is rejected (unlock first);
+  pick-up/put-in auto-walks the actor to the item/container; drops default
+  to the actor's current tile.
+- **Restraint guard** — an actor with `immobilized`/`bound` set cannot
+  move itself or perform any transfer (speak and custom struggles still
+  work); the view shows a `bound` flag to others. Restraining someone =
+  `custom` + `set_prop(target, "immobilized", true)`; freeing = set false.
 - **Speech guards** — utterances that are *only* stage directions
   (`(nods)`, `*waves*`, `（點頭）`) are rejected (mixed speech + gesture is
   allowed); phantom `target_id`s are silently dropped (talking to air);
@@ -383,6 +388,12 @@ forward to *now*:
 
 Within-room movement and silent `set_prop` are *not* salient and never rouse
 the room. Actors never wake themselves; dead NPCs are skipped.
+*Player-caused* reactive wake-ups are marked (`_reactive_wakes`) and exempt
+from the off-screen skip for that one turn — a steal-and-flee bundled into
+a single plan cannot demote its witnesses to schedule mode just because the
+thief already left. NPC-caused wake-ups get no exemption: two off-screen
+NPCs chatting would otherwise re-arm each other's flag every turn and burn
+LLM budget forever.
 
 ### `catch_up_npcs(max_turns=8)`
 
@@ -390,11 +401,11 @@ Pops due wake-ups from the scheduler until none remain or the cap is hit
 (the cap stops two NPCs reactively waking each other into an endless
 conversation). Special keys: the director sweep. For each due NPC:
 
-- **On-screen** (same location as the player): run `take_turn()` (LLM call),
-  reschedule by its returned delay.
-- **Off-screen**: **no LLM call** — `mark_offscreen()`, reschedule +60 min.
-  This is the cost valve; the NPC catches up in one shot (idle-gap memo) on
-  re-encounter.
+- **On-screen** (same location as the player) or **reactively woken**: run
+  `take_turn()` (LLM call), reschedule by its returned delay.
+- **Off-screen** (and not reactive): **no LLM call** — `mark_offscreen()`,
+  reschedule +60 min. This is the cost valve; the NPC catches up in one
+  shot (idle-gap memo) on re-encounter.
 
 NPC actions never advance the global clock — they live "inside" the time the
 player's action consumed.

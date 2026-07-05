@@ -348,6 +348,113 @@ async def test_theft_wakes_bystander(world: WorldState):
     assert any("那不是你的東西" in line for line in engine.perception.drain("hero"))
 
 
+async def test_steal_and_flee_in_one_plan_still_gets_witness_a_turn(
+    world: WorldState,
+):
+    # Grab-and-run bundled into a single multi-step plan: by the time
+    # catch_up_npcs() runs, the thief is already in the castle. The witness's
+    # reactive wake-up must not be demoted to offscreen schedule mode — he
+    # still gets a real turn to shout, chase, or remember the face.
+    add_npc(world, "hunter", "forest")
+    idle = {
+        "effects": [
+            {"type": "move_to", "entity_id": "hunter", "location_id": "forest", "tile": [3, 6]}
+        ],
+        "summary_note": "老獵人挪了挪位置。",
+        "duration_minutes": 1,
+    }
+    steal_and_flee = {
+        "steps": [
+            {
+                "effects": [
+                    {"type": "transfer", "entity_id": "sword", "to_container_id": "hero"}
+                ],
+                "summary_note": "亞拉岡一把抓起地上的鐵劍。",
+                "duration_minutes": 1,
+            },
+            {
+                "effects": [
+                    {
+                        "type": "move_to",
+                        "entity_id": "hero",
+                        "location_id": "castle",
+                        "tile": [5, 5],
+                    }
+                ],
+                "summary_note": "亞拉岡拔腿衝出森林，逃進石堡。",
+                "duration_minutes": 2,
+            },
+        ]
+    }
+    react = {
+        "effects": [
+            {"type": "speak", "entity_id": "hunter", "utterance": "站住！小偷！"}
+        ],
+        "summary_note": "老獵人朝著城堡方向怒吼。",
+        "duration_minutes": 0,
+    }
+    engine = GameEngine(
+        world,
+        make_agents(proposer_stub(idle, steal_and_flee, react)),
+        player_id="hero",
+    )
+    decision_model = TestModel(
+        custom_output_args={"intent": "做點什麼", "wake_in_minutes": 180}
+    )
+    engine.attach_npc(NpcMind("hunter", Agent(decision_model, output_type=NpcDecision)))
+
+    await engine.catch_up_npcs()  # initial turn: next natural wake ~3h away
+    theft_seq = len(world.log.events)
+    await engine.submit_intent("hero", "搶了鐵劍就跑")
+    assert world.get("hero").location_id == "castle"  # thief already gone
+    await engine.catch_up_npcs()
+
+    # the hunter reacted despite being offscreen relative to the fled player
+    hunter_events = [
+        ev for ev in world.log.events[theft_seq:] if ev.actor_id == "hunter"
+    ]
+    assert any(
+        e.type == "speak" and "小偷" in e.utterance
+        for ev in hunter_events
+        for e in ev.effects
+    )
+
+
+def test_npc_to_npc_speech_does_not_arm_offscreen_exemption(world: WorldState):
+    # Two off-screen NPCs talking to each other must decay into schedule
+    # mode, not re-arm each other's reactive flag into an endless
+    # budget-burning conversation. Only player-caused salience is exempt.
+    add_npc(world, "hunter", "forest")
+    add_npc(world, "watcher", "forest")
+    engine = GameEngine(world, make_agents(proposer_stub({})), player_id="hero")
+    for npc_id in ("hunter", "watcher"):
+        engine.attach_npc(
+            NpcMind(
+                npc_id,
+                Agent(TestModel(custom_output_args={"intent": "x"}), output_type=NpcDecision),
+            )
+        )
+
+    npc_chat = world.commit(
+        "hunter",
+        [Speak(entity_id="hunter", utterance="你看到了嗎？", target_id="watcher")],
+        note="老獵人低聲問了一句。",
+        location_id="forest",
+    )
+    engine._wake_listeners(npc_chat)
+    assert engine.scheduler._next_wake.get("watcher") == world.clock.now  # woken
+    assert "watcher" not in engine._reactive_wakes  # but not exempt
+
+    player_theft = world.commit(
+        "hero",
+        [Speak(entity_id="hero", utterance="這劍歸我了。", target_id="hunter")],
+        note="亞拉岡放話。",
+        location_id="forest",
+    )
+    engine._wake_listeners(player_theft)
+    assert "hunter" in engine._reactive_wakes  # player-caused: exempt
+
+
 def test_cross_location_departure_wakes_those_left_behind(world: WorldState):
     # Bolting out of the room rouses whoever remains (to decide about a chase),
     # even though within-room steps don't.

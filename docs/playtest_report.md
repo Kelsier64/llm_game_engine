@@ -61,13 +61,37 @@ proposer 重提（沿用 rejection-as-correction 機制）。明確措辭為「�
 未執行的結果」）。測試：`test_ghost_claim_rejected_by_audit`、
 `test_audit_rejection_feeds_back_and_corrected_retry_commits`。
 
-### 待辦（本輪發現、尚未修復）
+### Phase 8 修復（B1 / B2 / A2）
+
+**P12（B1）— 屍體可搜刮。** consent guard 只該保護活人：`resolve/expand.py` 的
+Transfer 守衛加上 `and not holder.props.get("dead")`，搜刮屍體回到「伸手取物」
+路徑（同無生命容器）。prompt 同步註明 corpse 取物不需同意。
+測試：`test_looting_a_corpse_is_allowed`。
+
+**P13（B2）— reactive wake-up 豁免離螢幕降級。** 「偷了就跑」壓成單一多步計畫時，
+catch-up 執行時玩家已離場，目擊者被 `_npc_is_offscreen` 靜默降級 schedule mode。
+修復：`api.py` 新增 `_reactive_wakes` 集合——被 `_wake_listeners` 喚醒的 NPC 標記為
+reactive，該次 wake-up 跳過 offscreen 檢查、取得真回合（喊叫/追擊/記住面孔）；
+之後的排程恢復正常成本閥邏輯。
+測試：`test_steal_and_flee_in_one_plan_still_gets_witness_a_turn`。
+
+*驗收時發現的追加修正*：初版對所有 reactive 喚醒一律豁免，live 驗收抓到兩個離螢幕
+NPC 互相搭話會每回合互相 re-arm 旗標，跨多次 catch-up 無限消耗 LLM 預算（成本閥
+失效，連續 4 輪每輪 5-8 個真回合、`offscreen_since` 從未觸發）。收斂為**只有玩家
+造成的事件才給豁免**——P13 目標場景（目擊玩家偷竊/逃逸）不受影響，NPC 對 NPC 的
+刺激離螢幕時照舊降級。測試：`test_npc_to_npc_speech_does_not_arm_offscreen_exemption`。
+
+**P14（A2）— `immobilized`/`bound` 引擎裁決。** 比照 `dead` 特例化：被束縛角色的
+自身 MoveTo 與一切 Transfer 在 `resolve/expand.py` 被決定性拒絕（理由含掙脫指引），
+speak 與 custom（掙扎）不受影響；`resolve/view.py` 對他人顯示 `bound` 旗標；
+`PROPOSER_INSTRUCTIONS` 教捆綁 = custom + `set_prop(target, "immobilized", true)`、
+解除 = set false。敘事造成的束縛從此有狀態背書，不再全靠模型自律。
+測試：`test_immobilized_actor_cannot_move_or_take`、`test_immobilized_actor_can_still_speak`。
+
+### 待辦（尚未修復）
 
 | # | 問題 | 嚴重度 | 根因位置 |
 |---|------|--------|----------|
-| B1 | 屍體無法搜刮：consent guard 不排除 `dead`，與 proposer prompt 自述矛盾 | 高（一行修） | `resolve/expand.py:132` |
-| B2 | 「偷了就跑」單一多步計畫繞過目擊：`_npc_is_offscreen` 用 catch-up 當下玩家位置判斷，被喚醒目擊者遭靜默降級 schedule mode | 高（可利用） | `api.py:241-248` |
-| A2 | 自訂約束 prop（`bound` 等）無引擎裁決，MoveTo/Transfer 照過，全靠模型自律 | 中 | `resolve/expand.py`、`core/world.py` 驗證層 |
 | A3 | 經濟守恆無保證：(1) 0 元被收費（`min=0` clamp 默默吸收、對側照加）；(2) 幽靈續杯（唯一 ale 實體，續杯只動錢不生新實體） | 中 | `core/world.py` ModifyNum 驗證；`llm/prompts.py` 無補貨規則 |
 | A4 | 拒絕/承諾滾出 6 事件視窗後可被假前提翻案（Gorm 特價案例） | 中 | `resolve/view.py:76` limit=6；NPC 記憶未強制記錄拒絕/承諾 |
 | F3 | summary_note 偶發自相矛盾（「用鑰匙開鎖後又砸鎖」）——P11 的 note 審計應已順帶覆蓋，待驗證 | 低 | `resolve/pipeline.py:_narrate_success` |

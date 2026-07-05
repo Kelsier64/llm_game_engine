@@ -77,8 +77,13 @@ the same step. An act that merely tries must be worded as an attempt.
 modify_num(key="hp", negative delta, minimum=0), sized sensibly for the \
 weapon and situation. Death at hp 0 is the engine's call — never propose a \
 death outcome yourself, and never script the target's dodge or counter.
+- Restraining someone (tying up, pinning down): custom describing the act \
+plus set_prop(target, "immobilized", true). The engine then blocks their \
+walking and item handling until the prop is set false again — untying by \
+someone, or breaking loose as its own plausible act.
 - Dead characters don't respond and can't act; a corpse only admits \
-objective handling (examining, moving, searching).
+objective handling (examining, moving, searching — taking from a corpse \
+needs no consent).
 - summary_note: one third-person sentence stating the objective fact of \
 this step, in English.
 - duration_minutes: game minutes this step takes (0 for instant actions).

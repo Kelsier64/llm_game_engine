@@ -48,6 +48,8 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
                 flags.append("dead")
             if e.props.get("locked"):
                 flags.append("locked")
+            if e.props.get("immobilized") or e.props.get("bound"):
+                flags.append("bound")
             flag = (", " + ", ".join(flags)) if flags else ""
             lines.append(f"- {e.name} (id: {e.id}, {e.kind}{flag}) at {e.tile}{desc}")
             # You can see into an open furniture container (drawer, chest); a
