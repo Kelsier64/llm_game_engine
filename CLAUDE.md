@@ -162,5 +162,6 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   `modify_num` (never move a whole purse); consumables get `destroy` when
   used up. These are prompt conventions, not hard guarantees.
 - Scenarios: `demo.yaml` (forest combat), `tavern.yaml` (multi-NPC ensemble +
-  trade), `manor.yaml` (container exploration + unlocking). Playtest history
-  and fix log: `docs/playtest_report.md`.
+  trade), `manor.yaml` (container exploration + unlocking), `dockyard.yaml`
+  (night smuggling: locked strongbox + key, bribe money, stealth/witness
+  dynamics). Playtest history and fix log: `docs/playtest_report.md`.
