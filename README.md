@@ -20,7 +20,18 @@ uv run python -m engine.io.cli scenarios/demo.yaml
 uv run pytest
 ```
 
+內建場景（`scenarios/`）：
+
+| 場景 | 主題 |
+|---|---|
+| `demo.yaml` | 森林戰鬥、巡邏 NPC、死亡 |
+| `tavern.yaml` | 多 NPC 群像、金幣交易、偷竊偵測 |
+| `manor.yaml` | 容器探索、鑰匙／上鎖不對稱、守衛 NPC |
+| `dockyard.yaml` | 深夜走私：上鎖保險箱＋鑰匙、賄款、潛行／目擊動態 |
+
 ## 架構
+
+完整架構文件（英文）見 [`docs/architecture.md`](docs/architecture.md)。
 
 ```
 自由文字意圖 ──► Proposer(LLM) ──► list[Effect] 提案
