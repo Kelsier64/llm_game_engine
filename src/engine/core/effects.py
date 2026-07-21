@@ -62,6 +62,20 @@ class ModifyNum(BaseModel):
     maximum: float | None = None
 
 
+class TransferNum(BaseModel):
+    """Move `amount` of a numeric prop (coins, arrows, rations) between two
+    entities atomically: the source loses exactly what the target gains, so
+    the total is conserved by construction — payment, loot and trade can't
+    create value out of nothing.
+    """
+
+    type: Literal["transfer_num"] = "transfer_num"
+    from_id: str
+    to_id: str
+    key: str
+    amount: float = Field(gt=0)
+
+
 class CreateEntity(BaseModel):
     type: Literal["create_entity"] = "create_entity"
     entity: Entity
@@ -95,6 +109,16 @@ class Custom(BaseModel):
 
 
 Effect = Annotated[
-    Union[MoveTo, Transfer, SetProp, ModifyNum, CreateEntity, Destroy, Speak, Custom],
+    Union[
+        MoveTo,
+        Transfer,
+        SetProp,
+        ModifyNum,
+        TransferNum,
+        CreateEntity,
+        Destroy,
+        Speak,
+        Custom,
+    ],
     Field(discriminator="type"),
 ]

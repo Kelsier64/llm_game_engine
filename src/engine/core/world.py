@@ -23,6 +23,7 @@ from engine.core.effects import (
     SetProp,
     Speak,
     Transfer,
+    TransferNum,
 )
 from engine.core.entity import SYSTEM_ACTOR, Entity, Tile
 from engine.core.events import Event, EventLog
@@ -179,6 +180,34 @@ class WorldState:
                         problems.append(
                             f"prop {effect.key} of {effect.entity_id} is not numeric"
                         )
+            case TransferNum():
+                source = need(effect.from_id)
+                target = need(effect.to_id)
+                if effect.from_id == effect.to_id:
+                    problems.append(
+                        "transfer_num needs two different entities; "
+                        f"got {effect.from_id} on both sides"
+                    )
+                for entity, side in ((source, "from"), (target, "to")):
+                    if entity is None:
+                        continue
+                    current = entity.props.get(effect.key, 0)
+                    if not isinstance(current, (int, float)) or isinstance(
+                        current, bool
+                    ):
+                        problems.append(
+                            f"prop {effect.key} of {entity.id} ({side}) is not numeric"
+                        )
+                if (
+                    source is not None
+                    and not problems
+                    and float(source.props.get(effect.key, 0)) < effect.amount
+                ):
+                    problems.append(
+                        f"{effect.from_id} has only "
+                        f"{source.props.get(effect.key, 0)} {effect.key}, "
+                        f"not enough to transfer {effect.amount}"
+                    )
             case CreateEntity():
                 if effect.entity.id in self.entities:
                     problems.append(f"entity id already exists: {effect.entity.id}")
@@ -239,6 +268,15 @@ class WorldState:
                 if effect.maximum is not None:
                     value = min(effect.maximum, value)
                 entity.props[effect.key] = value
+            case TransferNum():
+                source = self.entities[effect.from_id]
+                target = self.entities[effect.to_id]
+                source.props[effect.key] = (
+                    float(source.props.get(effect.key, 0)) - effect.amount
+                )
+                target.props[effect.key] = (
+                    float(target.props.get(effect.key, 0)) + effect.amount
+                )
             case CreateEntity():
                 self.entities[effect.entity.id] = effect.entity.model_copy(deep=True)
             case Destroy():

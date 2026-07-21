@@ -81,14 +81,19 @@ lower the frequency. Rejected proposals loop back with reasons, so
 2. The proposer agent outputs a `Proposal` (`llm/schemas.py`) = an **ordered
    step plan**, one independent event per step.
 3. `_plan()` dry-runs each step on `world.fork()` (a throwaway copy):
-   `expand.py` expands movement (A*) + deterministic guards → Custom effects
-   pass a small-model plausibility + bookkeeping review → hostile steps
-   (negative modify_num / restraint set_prop on a present, living,
-   unrestrained character) get a contest-referee ruling (lands / partial /
-   avoided; the referee's note replaces the step note) → fork commits
-   thread state between steps. Any failing step rejects the whole plan for
-   retry; the canonical log stays clean (all-or-nothing). An "avoided"
-   contest is not a rejection — the attempt commits with its toll stripped.
+   each effect passes the guard registry (`resolve/guards.py` — one rule
+   per function; consent, restraint, reach, key possession, currency
+   conservation, no death declarations) then `expand.py` expands movement
+   (A*) → steps with Custom effects **or** guard-flagged sensitive effects
+   (create_entity, touching another entity's state, keyless unlock,
+   revival, unheld destroy) pass a small-model plausibility + legitimacy +
+   bookkeeping review → hostile steps (negative modify_num / restraint
+   set_prop on a present, living, unrestrained character) get a
+   contest-referee ruling (lands / partial / avoided; the referee's note
+   replaces the step note) → fork commits thread state between steps. Any
+   failing step rejects the whole plan for retry; the canonical log stays
+   clean (all-or-nothing). An "avoided" contest is not a rejection — the
+   attempt commits with its toll stripped.
 4. Only when everything passes does each step commit to the real world;
    `api.py` publishes event by event.
 5. The narrator gets only the summary_notes; its prompt forbids adding facts
@@ -161,14 +166,19 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   **unlocked, non-character** containers (drawers, cabinets). A character's
   inventory is private (no seeing into pockets). A locked container hides
   its contents and blocks taking; unlocking = holding the key →
-  `set_prop(container, "locked", false)`. Taking from an inanimate container
+  `set_prop(container, "locked", false)`. Convention: a lock's `key_id`
+  prop names its key entity — the guard enforces possession
+  deterministically (no key → rejection; lock without `key_id` → review
+  instead). Taking from an inanimate container
   is a direct reach-in; taking from a **living character** requires their
   consent (corpses are searchable). A character with `immobilized`/`bound`
   set can speak but not walk or handle items (deterministic guard in
   `expand.py`); restrain = custom + `set_prop`, free = set false.
-- Money/countable resources are numeric props; trades adjust both sides with
-  `modify_num` (never move a whole purse); consumables get `destroy` when
-  used up. These are prompt conventions, not hard guarantees.
+- Money/countable resources are numeric props moved with `transfer_num`
+  (atomic debit+credit; overdraw rejected; never move a whole purse). A
+  bare positive `modify_num` on a currency prop is rejected by a guard —
+  conservation is structural since Phase 10. Consumables get `destroy`
+  when used up (prompt convention).
 - Novel props ("wet", "cursed") should carry `SetProp.description` — stored
   in `Entity.prop_meta`, rendered in views, and read by the reviewers — so
   emergent state keeps its meaning after the creating event scrolls away.

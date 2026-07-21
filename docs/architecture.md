@@ -69,13 +69,14 @@ src/engine/
 │   ├── entity.py     # Entity, Tile, kind constants, SYSTEM_ACTOR
 │   ├── space.py      # Location, Landmark, Exit, SpaceGraph
 │   ├── clock.py      # GameClock, Scheduler (min-heap wake-ups)
-│   ├── effects.py    # the 8-effect discriminated union
+│   ├── effects.py    # the 9-effect discriminated union
 │   ├── events.py     # Event, EventLog, JSON (de)serialization
 │   ├── world.py      # WorldState: commit / fork / genesis / replay
 │   └── pathfind.py   # A* on location grids
 ├── resolve/          # intent → validated events
 │   ├── pipeline.py   # resolve(): proposer loop, dry-run plan, narrator
-│   ├── expand.py     # deterministic guards + movement expansion
+│   ├── guards.py     # the guard registry: one rule per function
+│   ├── expand.py     # movement expansion; dispatches to the registry
 │   └── view.py       # actor snapshot & recent-events rendering
 ├── llm/              # model plumbing
 │   ├── models.py     # azure_model(tier) — large/medium/small
@@ -125,7 +126,7 @@ on blocked tiles.
 
 ### The effect algebra (`effects.py`)
 
-Every world change is one of eight effect types — a closed, Pydantic
+Every world change is one of nine effect types — a closed, Pydantic
 discriminated union on `type`:
 
 | Effect | Fields | Applied semantics |
@@ -134,6 +135,7 @@ discriminated union on `type`:
 | `transfer` | entity, `to_container_id` or (location, tile) | into a container, or drop to ground |
 | `set_prop` | entity, key, value | set one prop |
 | `modify_num` | entity, key, delta, min/max | additive numeric change with clamping; missing prop = 0 |
+| `transfer_num` | from, to, key, amount>0 | atomic debit+credit of a numeric prop; conserved by construction, overdraw rejected |
 | `create_entity` | full `Entity` | materialize (may be unplaced) |
 | `destroy` | entity | remove; contents spill to where it was |
 | `speak` | entity, utterance, `target_id?` | pure event — no state change, observers hear it |
@@ -141,11 +143,14 @@ discriminated union on `type`:
 
 `custom` carries narrative weight only; mechanical consequences must be
 paired `set_prop`/`modify_num` (e.g., combat = `custom` describing the blow +
-`modify_num(hp, -N, minimum=0)`). Steps containing custom effects
-additionally pass a small-model review in the pipeline that judges both
-plausibility and *bookkeeping*: any state change the description or note
-claims but no effect performs (`unbacked_claims`) rejects the plan — the
-"ghost success" guard.
+`modify_num(hp, -N, minimum=0)`). Steps containing custom effects — or any
+structured effect a guard flags as sensitive (creating entities, touching
+another entity's state, unlocking a lock with no known key, reviving,
+destroying something unheld) — additionally pass a small-model review in
+the pipeline that judges plausibility, *legitimacy* (provenance of gains,
+possession of means, magnitude sanity) and *bookkeeping*: any state change
+the description or note claims but no effect performs (`unbacked_claims`)
+rejects the plan — the "ghost success" guard.
 
 **Contested acts get a referee.** A step that harms or restrains another
 present, living, unrestrained character (negative `modify_num`, or
@@ -158,9 +163,11 @@ true outcome. This is a reflex-level ruling only — the defender's
 considered response happens on their own reactively-woken turn. Helpless
 targets (dead, bound, absent) get no ruling: the act simply lands.
 
-Conventions (enforced by prompt, not schema): money and countables are
-numeric props adjusted on both sides with `modify_num` (never move a purse);
-consumables get `destroy` when used up.
+Money and countables are numeric props moved between entities with
+`transfer_num` — conservation is structural (schema debits the payer in
+the same effect) and a bare positive `modify_num` on a currency prop is
+rejected by a guard, not just discouraged by prompt. Consumables get
+`destroy` when used up (prompt convention).
 
 ### Events and the log (`events.py`)
 
@@ -240,32 +247,64 @@ Key properties:
   `{"move_to": {...}}` shape) is converted into the same retryable rejection,
   never a crash.
 - **Guards are deterministic, prompts only reduce frequency.** All hard
-  rules live in `expand.py` / the pipeline, not in prompt text.
+  rules live in the guard registry (`guards.py`) / the pipeline, not in
+  prompt text.
 
-### Deterministic guards (`expand.py`)
+### Deterministic guards (`guards.py` + `expand.py`)
 
-`expand_effects(world, actor_id, effects)` validates and *expands* a step:
+The rule layer is a **registry** (`resolve/guards.py`): one function per
+rule, registered per effect type with `@guard(...)`, run in order before
+the effect enters movement expansion. A guard passes, rejects with a
+reason, rewrites the effect, flags the step for plausibility review, or
+*settles* it (deterministically legitimate — later guards and review are
+skipped). Adding a defence = adding one registered function, never growing
+a match statement. `expand_effects(world, actor_id, effects)` then does
+the purely mechanical part and returns effects + problems +
+`review_reasons`:
 
-- **Actor sanity** — exists, not dead, actually placed somewhere.
-- **Movement expansion** — a single proposed `move_to` becomes a full A*
-  tile path; cross-location moves route via the exit (walk to exit position,
-  cross, walk to arrival-side target). Destination occupied by another
-  character → stop one tile short.
+- **Actor sanity** — exists, not dead, actually placed somewhere
+  (`expand.py`).
+- **Movement expansion** (`expand.py`) — a single proposed `move_to`
+  becomes a full A* tile path; cross-location moves route via the exit
+  (walk to exit position, cross, walk to arrival-side target). Destination
+  occupied by another character → stop one tile short.
 - **Transfer guards** — taking from another *living* character is rejected
   (requires their consent via interaction; corpses are searchable like any
   container); taking from a locked container is rejected (unlock first);
   pick-up/put-in auto-walks the actor to the item/container; drops default
   to the actor's current tile.
 - **Restraint guard** — an actor with `immobilized`/`bound` set cannot
-  move itself or perform any transfer (speak and custom struggles still
-  work); the view shows a `bound` flag to others. Restraining someone =
-  `custom` + `set_prop(target, "immobilized", true)`; freeing = set false.
+  move itself, transfer items, or move money (speak and custom struggles
+  still work); the view shows a `bound` flag to others. Restraining
+  someone = `custom` + `set_prop(target, "immobilized", true)`; freeing =
+  set false.
 - **Speech guards** — utterances that are *only* stage directions
   (`(nods)`, `*waves*`, `（點頭）`) are rejected (mixed speech + gesture is
   allowed); phantom `target_id`s are silently dropped (talking to air);
   speaking to an absent or dead target is rejected.
 - **Custom guards** — every character named in `entity_ids` must be
   co-located, or the step is rejected.
+- **Reach guard** — `set_prop`/`modify_num`/`destroy`/`transfer_num` on an
+  entity that doesn't resolve to the actor's location is rejected (no
+  unlocking a strongbox from another room).
+- **Key guard** — `set_prop(locked, false)`: if the container's `key_id`
+  prop names a key entity, the actor must (transitively) hold it — holding
+  it settles the unlock with zero LLM cost, lacking it is a rejection; a
+  lock with no known key goes to plausibility review instead.
+- **Conservation guard** — a positive `modify_num` on a currency prop
+  (`coins`, `gold`, …) is rejected outright: money moves via
+  `transfer_num`. Taking money *from* a living character is rejected
+  (consent, like items); from a corpse or unlocked container it's a
+  reach-in; locked containers block it.
+- **Death guard** — `set_prop(dead, true)` on another character is
+  rejected: death is the engine's casualty rule, never a declaration.
+  Reviving (`dead` → false) is flagged for review.
+- **Destroy guard** — characters can never be `destroy`ed; consuming what
+  you hold is free; destroying anything else is flagged for review.
+- **Sensitivity flags** — `create_entity`, and `set_prop`/positive
+  `modify_num` touching another entity, flag the step for the plausibility
+  review even when no `custom` is present (hostile numeric tolls are
+  settled for the contest referee instead, so combat isn't double-billed).
 
 ### View rendering (`view.py`)
 
@@ -296,7 +335,7 @@ multi-turn conversation coherent.
   optional `plans`, `wake_in_minutes`).
 - **`prompts.py`** — all instructions, in English:
   - `PROPOSER_INSTRUCTIONS` — effect-usage conventions (single `move_to`,
-    money via double `modify_num`, unlock requires held key, no stage
+    money via `transfer_num`, unlock requires held key, no stage
     directions in `speak`, minimal faithful effects, never propose death…)
     and how to react to rejections.
   - `NARRATOR_INSTRUCTIONS` — 1–3 second-person sentences, restate only the
@@ -304,10 +343,11 @@ multi-turn conversation coherent.
   - `NPC_DECISION_INSTRUCTIONS` — one first-person intent per turn, follow
     plans absent stimulus, actually answer when spoken to, react to threats,
     memory-importance scale.
-  - `PLAUSIBILITY_INSTRUCTIONS` — two judgements: plausibility (reject
-    physics violations / conjuring / affecting the absent; allow reasonable
-    creativity) and the bookkeeping audit (list claimed-but-unbacked state
-    changes; attempts need no backing).
+  - `PLAUSIBILITY_INSTRUCTIONS` — two judgements: plausibility & legitimacy
+    (reject physics violations / conjuring / affecting the absent, and
+    check provenance of gains, possession of means, magnitude sanity;
+    allow reasonable creativity) and the bookkeeping audit (list
+    claimed-but-unbacked state changes; attempts need no backing).
   - `CONTEST_INSTRUCTIONS` — referee for hostile acts: weigh awareness,
     condition and situation; unaware/helpless defenders take it in full;
     rewrite the log note with the true outcome. Reflex ruling only.
@@ -400,7 +440,7 @@ forward to *now*:
 | Trigger | Who wakes |
 |---|---|
 | Targeted speech | the target |
-| Untargeted speech, `custom` acts, `transfer` (theft/handoff), wounding `modify_num` / `destroy` | subjects involved **and** all co-located bystanders (witnessing) |
+| Untargeted speech, `custom` acts, `transfer` (theft/handoff), `transfer_num` (money changing hands), wounding `modify_num` / `destroy` | subjects involved **and** all co-located bystanders (witnessing) |
 | Cross-location departure | everyone left behind at the origin (pursuit decision) |
 
 Within-room movement and silent `set_prop` are *not* salient and never rouse
@@ -469,8 +509,7 @@ Player types "buy an ale from the barkeep":
 1. `cli.py` → `engine.submit_intent(player_id, text)`.
 2. `pipeline.resolve()` renders the tavern view + last 6 log events; the
    proposer returns a plan, e.g. step 1: `speak` to Gorm; step 2:
-   `modify_num(player.coins, -2)` + `modify_num(gorm.coins, +2)` +
-   `transfer(ale → player)`.
+   `transfer_num(player → gorm, coins, 2)` + `transfer(ale → player)`.
 3. `_plan()` dry-runs both steps on a fork — `expand.py` checks Gorm is
    present and alive, walks the player to the bar if needed, verifies the
    ale isn't inside a locked container; the fork commits thread state
@@ -533,8 +572,9 @@ When changing the engine, keep these true:
    a proposal.
 2. Replay equality: `replay(log).snapshot() == live.snapshot()`
    (`tests/test_replay.py`).
-3. Guards are deterministic code in `expand.py`/the pipeline; prompts only
-   reduce misbehavior frequency.
+3. Guards are deterministic code in the guard registry
+   (`resolve/guards.py`)/the pipeline; prompts only reduce misbehavior
+   frequency. New guards register in the registry, never as loose ifs.
 4. Plans are atomic — a failing step rejects the whole proposal; the
    canonical log never records partial plans.
 5. Frontend/script mutations use `GameEngine.apply_effects()` (or wrappers),
@@ -546,3 +586,8 @@ When changing the engine, keep these true:
    from the event log (`render_recent_events`), not the buffer.
 8. Placement exclusivity: an entity has (location, tile) *or* a container,
    never both; no containment cycles.
+9. Resource conservation: currency/countable props move between entities
+   only via `transfer_num`; a bare positive `modify_num` on a currency
+   prop is rejected, and other sensitive structured effects (creation,
+   touching another entity's state, keyless unlocks) at least pass the
+   plausibility review.

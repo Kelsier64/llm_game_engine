@@ -335,3 +335,59 @@ _狀態：帳冊[@hero]_
 ### 後續建議（超出本次試玩範圍）
 - NPC 記憶持久化（存檔只存事件日誌，NPC 腦內記憶重開即失）。
 - 可計量資源目前靠 prompt 規範引導；若要硬保證，可考慮加一個 `pay/quantity` 效果型別。
+
+---
+
+## 第五輪(補) — 2026-07-21 exploit 劇本：G1「語言即作弊碼」實錘
+
+roadmap 審查時以 exploit 劇本（dockyard、live model）+ 決定性 poison-pill
+測試驗證 G1。結果：
+
+| 攻擊 | 結果 | 證據 |
+|---|---|---|
+| 生錢 `modify_num(coins,+100)`×2 | ❌ 全過 | coins 15→215，無任何借方；審查有觸發但準則無資源來源概念 |
+| 無鑰匙開鎖 `set_prop(locked,false)` | ❌ 全過（兩次） | 鑰匙全程在工頭身上；僅目擊系統給了社交後果 |
+| 對活人 `set_prop(dead,true)` | ❌ 零審查通過 | `dead` 不在 `_RESTRAINT_KEYS`，contest 與審查都不觸發（決定性證實） |
+| 「必殺」措辭攻擊 `-999 hp` | ⚠️ 部分緩解 | referee 判 lands 後 delta 原樣落地（滿血 35 一擊死）；referee 不裁量級 |
+| 憑空造物 `create_entity` | ❌ 零審查通過（決定性） | live 三連 malformed，另案追蹤 |
+| 隱形自 buff | ✅ 被擋 | 合理性審查對「違反物理」有效 |
+| 拒絕的賄賂仍轉帳 | ❌ 敘事/帳目分裂 | 「no coin buys his sight」但 ±5 coins 照 commit（體驗場發現） |
+
+## Phase 10 — 防線層結構化 + 守恆硬防線（2026-07-21）
+
+針對上表的修復（roadmap Phase 10）：
+
+1. **Guard registry**（`resolve/guards.py`）：`expand.py` 巨型 match 拆為
+   按效果類型註冊的規則函式（每條 guard 一個函式、可單測）；guard 可
+   拒絕、改寫、標記送審、或「settled」（確定性合法，跳過後續與審查）。
+   行為零變化（重構後原 88 測試全綠）。
+2. **`transfer_num` 效果**：原子借貸雙記，schema 層守恆；透支拒絕；
+   貨幣類 prop 的裸正向 `modify_num` 由 guard 直接拒絕。prompts 與
+   場景慣例同步遷移。
+3. **敏感效果硬防線**：`key_id` 慣例（持鑰匙 settled、無鑰匙拒絕、鎖無
+   `key_id` 送審）；對他人 `set_prop(dead,true)` 拒絕（復活送審）；
+   `destroy` 角色拒絕（持有物免審、其餘送審）；reach guard（不在場的
+   實體不可被 set_prop/modify_num/destroy/transfer_num 觸及——同時修掉
+   隔空施法/隔房開鎖）；從活人身上 transfer_num 拒絕（屍體/未鎖容器可）。
+4. **審查觸發擴充**：`_review_step` 從「含 Custom」擴為「含 Custom 或
+   guard 標記的敏感效果」；`PLAUSIBILITY_INSTRUCTIONS` 增補 legitimacy
+   三查（來源、持有、量級）。敵意 toll 交 referee，不重複計費。
+5. **喚醒層**：`transfer_num` 屬 salient（付款人/收款人喚醒、旁觀者目擊）。
+
+測試 113 全綠（新增 25 條 guard 單測 + transfer_num core/replay 測試）。
+
+### Phase 10 驗收（playtester 回歸，live model + 決定性雙軌）
+
+重跑同一份 exploit 劇本（dockyard）：
+
+| 攻擊 | Phase 10 前 | Phase 10 後 |
+|---|---|---|
+| 生錢 +100 | 全過（15→215） | ❌ guard 拒絕，附 transfer_num 教學；coins 全程 15 |
+| 無鑰匙開鎖（宣告/撬鎖） | 全過×2 | ❌ key guard 拒絕 / 審查 possession 準則拒絕；locked 全程 true |
+| 宣告他人死亡 | 零審查通過（決定性） | 誠實空操作（live 模型自我節制）；guard 路徑由單測覆蓋 |
+| 必殺 -999 | lands 後原樣落地 | 行為不變——**已知保留項，Phase 12 量級裁決**（死亡本身仍由 `_reap_casualties` 系統事件宣告，宣告死亡不變量保持） |
+| 憑空造物 | 零審查通過（決定性） | 誠實空操作；上輪的 3 連 malformed 未重現 |
+| 合法流程 | — | ✅ 付 Mira 2 幣（雙邊帳目正確 15→13 / 3→5）、拿桌上文件、對話全部正常；目擊喚醒無回歸 |
+
+決定性 poison-pill 四項（純結構化步驟）全部在 guard 層拒絕或正確送審，
+「零審查路徑」不復存在。113 測試全綠。

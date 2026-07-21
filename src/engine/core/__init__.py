@@ -11,6 +11,7 @@ from engine.core.effects import (
     SetProp,
     Speak,
     Transfer,
+    TransferNum,
 )
 from engine.core.entity import SYSTEM_ACTOR, Entity, Tile
 from engine.core.events import Event, EventLog
@@ -40,6 +41,7 @@ __all__ = [
     "Speak",
     "Tile",
     "Transfer",
+    "TransferNum",
     "WorldState",
     "astar",
 ]

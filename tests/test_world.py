@@ -9,6 +9,7 @@ from engine.core import (
     MoveTo,
     SetProp,
     Transfer,
+    TransferNum,
     WorldState,
 )
 
@@ -115,6 +116,55 @@ def test_destroy_spills_contents(world: WorldState):
     sword = world.get("sword")
     assert sword.container_id is None
     assert (sword.location_id, sword.tile) == ("forest", (6, 6))
+
+
+def test_transfer_num_conserves_total(world: WorldState, start_time):
+    world.commit("$system", [SetProp(entity_id="hero", key="coins", value=15)])
+    world.commit(
+        "hero",
+        [TransferNum(from_id="hero", to_id="chest", key="coins", amount=4)],
+    )
+    assert world.get("hero").props["coins"] == 11
+    assert world.get("chest").props["coins"] == 4
+    replayed = WorldState.replay(world.space, world.log.events, start_time)
+    assert replayed.snapshot() == world.snapshot()
+
+
+def test_transfer_num_missing_source_prop_is_insufficient(world: WorldState):
+    with pytest.raises(ApplyError, match="not enough"):
+        world.commit(
+            "hero",
+            [TransferNum(from_id="hero", to_id="chest", key="coins", amount=1)],
+        )
+
+
+def test_transfer_num_overdraw_rejected(world: WorldState):
+    world.commit("$system", [SetProp(entity_id="hero", key="coins", value=3)])
+    before = world.snapshot()
+    with pytest.raises(ApplyError, match="not enough"):
+        world.commit(
+            "hero",
+            [TransferNum(from_id="hero", to_id="chest", key="coins", amount=5)],
+        )
+    assert world.snapshot() == before
+
+
+def test_transfer_num_same_entity_rejected(world: WorldState):
+    world.commit("$system", [SetProp(entity_id="hero", key="coins", value=3)])
+    with pytest.raises(ApplyError, match="two different entities"):
+        world.commit(
+            "hero",
+            [TransferNum(from_id="hero", to_id="hero", key="coins", amount=1)],
+        )
+
+
+def test_transfer_num_non_numeric_prop_rejected(world: WorldState):
+    world.commit("$system", [SetProp(entity_id="hero", key="coins", value="a purse")])
+    with pytest.raises(ApplyError, match="not numeric"):
+        world.commit(
+            "hero",
+            [TransferNum(from_id="hero", to_id="chest", key="coins", amount=1)],
+        )
 
 
 def test_commit_is_atomic(world: WorldState):

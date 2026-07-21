@@ -99,6 +99,15 @@ class GameEngine:
                 if effect.to_container_id in self.world.entities:
                     listeners.add(effect.to_container_id)
                     witnessed = True
+            elif effect.type == "transfer_num":
+                # money changing hands is as loaded as an item transfer:
+                # payer and payee both rouse, bystanders see it happen
+                listeners.update(
+                    eid
+                    for eid in (effect.from_id, effect.to_id)
+                    if eid in self.world.entities
+                )
+                witnessed = True
             elif effect.type in ("modify_num", "destroy"):
                 # a direct state change (a wound) always rouses its subject
                 touched = getattr(effect, "entity_id", None)

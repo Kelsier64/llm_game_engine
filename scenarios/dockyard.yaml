@@ -131,6 +131,7 @@ entities:
     tile: [5, 5]
     props:
       locked: true
+      key_id: brass_key
 
   - id: ledger
     kind: item

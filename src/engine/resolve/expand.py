@@ -4,29 +4,28 @@ The proposer only names destinations ("move to the well", "pick up the
 sword"); this module walks the actor there deterministically with A*, fills
 in drop-location defaults, and enforces reach rules (you can't grab what
 isn't here). LLMs never plan paths.
+
+Rule-level checks (consent, restraint, locks, conservation, presence) live
+in the guard registry (`resolve/guards.py`); each effect passes the guards
+before it is expanded here.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
-from engine.core.effects import Custom, Effect, MoveTo, Speak, Transfer
+from engine.core.effects import Effect, MoveTo, Transfer
 from engine.core.entity import KIND_CHARACTER
 from engine.core.pathfind import astar
 from engine.core.world import WorldState
-
-# An utterance that is nothing but a bracketed stage direction, e.g.
-# "(nods at Aragorn)" or "*waves*" — an action smuggled into speech. Keeps
-# the CJK bracket forms too, since models occasionally emit them regardless
-# of the game language.
-_STAGE_DIRECTION = re.compile(r"^([（(【\[].*[）)】\]]|\*.*\*)$", re.DOTALL)
+from engine.resolve.guards import GuardContext, run_guards
 
 
 @dataclass
 class Expansion:
     effects: list[Effect] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    review_reasons: list[str] = field(default_factory=list)
     final_location_id: str | None = None
 
 
@@ -84,23 +83,14 @@ def expand_effects(
         except KeyError:
             return None
 
-    # A restrained character (tied up, pinned) keeps their voice but loses
-    # their legs and hands: no walking, no taking/giving/dropping — a
-    # deterministic backstop so "bound" survives beyond the narration that
-    # created it. Freeing = set_prop immobilized/bound false (by the captor,
-    # a helper, or a plausibility-reviewed struggle).
-    restrained = bool(actor.props.get("immobilized") or actor.props.get("bound"))
-
     for effect in effects:
-        if restrained and (
-            (effect.type == "move_to" and effect.entity_id == actor_id)
-            or effect.type == "transfer"
-        ):
-            result.problems.append(
-                f"{actor.name} is bound and cannot walk or handle items; "
-                "getting free comes first"
-            )
+        ctx = GuardContext(world=world, actor=actor, location_id=cur_loc)
+        guarded, problem, reviews = run_guards(ctx, effect)
+        if problem:
+            result.problems.append(problem)
             continue
+        result.review_reasons.extend(reviews)
+        effect = guarded
         match effect:
             case MoveTo() if effect.entity_id == actor_id:
                 if effect.location_id == cur_loc:
@@ -133,30 +123,7 @@ def expand_effects(
                     if world.space.location(cur_loc).walkable(effect.tile):
                         walk_to(effect.tile)
             case Transfer() if effect.to_container_id is not None:
-                entity = world.entities.get(effect.entity_id)
-                if entity is None:
-                    result.problems.append(f"unknown entity: {effect.entity_id}")
-                    continue
-                # Taking an item held by another *living* person needs their
-                # consent (a role interaction). Taking from an inanimate
-                # container (drawer, chest) — or searching a corpse — is
-                # fine — you just reach in.
-                if effect.to_container_id == actor_id and entity.container_id not in (
-                    None,
-                    actor_id,
-                ):
-                    holder = world.get(entity.container_id)
-                    if holder.kind == KIND_CHARACTER and not holder.props.get("dead"):
-                        result.problems.append(
-                            f"{entity.name} is held by {holder.name} and cannot simply be taken; "
-                            "interact with them instead"
-                        )
-                        continue
-                    if holder.props.get("locked"):
-                        result.problems.append(
-                            f"{holder.name} is locked; unlock it first to take out {entity.name}"
-                        )
-                        continue
+                entity = world.get(effect.entity_id)  # guards vetted existence
                 # Walk to the item — whether it lies on the ground or sits
                 # inside a container here, its resolved position is where to go.
                 if effect.to_container_id == actor_id and entity.container_id != actor_id:
@@ -188,89 +155,6 @@ def expand_effects(
                     if not walk_to(fixed.tile):  # walks adjacent if solid
                         continue
                 result.effects.append(fixed)
-            case Speak():
-                # Nobody speaks with another's voice: an actor's plan can
-                # only put words in the actor's own mouth. Without this, an
-                # NPC's step could commit a speak under the *player's*
-                # entity_id and the room would perceive it as the player
-                # talking (real playtest finding).
-                if effect.entity_id != actor_id:
-                    speaker = world.entities.get(effect.entity_id)
-                    name = speaker.name if speaker else effect.entity_id
-                    result.problems.append(
-                        f"only {actor.name} speaks on their own turn; you "
-                        f"cannot script {name}'s words — if you expect a "
-                        "reply, end the step and let them answer themselves"
-                    )
-                    continue
-                utterance = effect.utterance.strip()
-                if not utterance or _STAGE_DIRECTION.fullmatch(utterance):
-                    result.problems.append(
-                        f'speak is only for words said aloud; "{effect.utterance}" '
-                        "is an action or stage direction — put it in the "
-                        "summary_note instead, and don't propose speak when "
-                        "nothing is spoken"
-                    )
-                    continue
-                # A dangling target_id would poison the canonical log. If the
-                # addressee isn't a real entity, keep the words but drop the
-                # target (talking to the air, e.g. calling for an absent king).
-                if (
-                    effect.target_id is not None
-                    and effect.target_id not in world.entities
-                ):
-                    effect = effect.model_copy(update={"target_id": None})
-                elif effect.target_id is not None and effect.target_id != actor_id:
-                    # A real entity that isn't here can't be spoken to — the
-                    # speaker (often the player) may not have noticed they left.
-                    target = world.get(effect.target_id)
-                    tpos = position_of(effect.target_id)
-                    if tpos is None or tpos[0] != cur_loc:
-                        result.problems.append(
-                            f"{target.name} ({effect.target_id}) is not here "
-                            "and cannot hear these words; if the character "
-                            "still wants to speak (to themselves or calling "
-                            "out), use speak without a target_id and state "
-                            "clearly in the summary_note that the person is "
-                            "absent"
-                        )
-                        continue
-                    if target.props.get("dead"):
-                        result.problems.append(
-                            f"{target.name} is dead and will never respond; "
-                            "if the character still wants to speak to the "
-                            "corpse or to themselves, use speak without a "
-                            "target_id and state clearly in the summary_note "
-                            "that the person is dead"
-                        )
-                        continue
-                result.effects.append(effect)
-            case Custom():
-                # A custom act can only reach entities that are actually here.
-                # Naming an absent character (e.g. shoving a barkeep who stayed
-                # in the tavern) would let the log assert an interaction that
-                # never happened — the same failure the speak guard prevents.
-                absent = next(
-                    (
-                        world.get(eid).name
-                        for eid in effect.entity_ids
-                        if eid != actor_id
-                        and eid in world.entities
-                        and world.get(eid).kind == KIND_CHARACTER
-                        and (
-                            (p := position_of(eid)) is None or p[0] != cur_loc
-                        )
-                    ),
-                    None,
-                )
-                if absent is not None:
-                    result.problems.append(
-                        f"{absent} is not here, so this act cannot reach "
-                        "them; a custom effect can only involve entities "
-                        "that are present"
-                    )
-                    continue
-                result.effects.append(effect)
             case _:
                 result.effects.append(effect)
 

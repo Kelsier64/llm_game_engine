@@ -81,6 +81,7 @@ entities:
     tile: [8, 8]
     props:
       locked: true
+      key_id: desk_key
 
   - id: ledger
     kind: item

@@ -29,17 +29,24 @@ and its arrival tile — the engine walks to the exit and crosses.
 - Picking things up: transfer the item with to_container_id set to your own \
 id; no movement needed, the engine walks you there.
 - Money and countable resources (coins, gold, arrows — anything tracked as \
-a numeric prop): use modify_num on *both* sides — payer decreases, payee \
-increases. Never transfer a whole money pouch. Example: "pay the barkeep \
-two coins" = modify_num(hero.coins, delta=-2) + modify_num(barkeep.coins, \
-delta=+2). Check the payer actually has enough first.
+a numeric prop): use transfer_num(from_id=payer, to_id=receiver, key, \
+amount) — one atomic effect debits one side and credits the other, so \
+totals are conserved. Never transfer a whole money pouch, and never use \
+modify_num to increase a currency prop (the engine rejects it: money must \
+come from somewhere). Example: "pay the barkeep two coins" = \
+transfer_num(from_id=hero, to_id=barkeep, key="coins", amount=2). Looting \
+coins from a corpse or an unlocked container is also transfer_num, drawing \
+from that entity. The engine rejects overdrawn transfers — check the payer \
+has enough.
 - Eating, drinking, or using up a consumable: destroy the item (optionally \
 with modify_num for restored hunger/health). Don't leave drained mugs or \
 eaten bread lying around the world.
 - Unlocking: the character must hold the matching key. Use \
 set_prop(container_id, "locked", false) plus a custom describing the act. \
-No key → don't propose unlocking. A locked container's contents can't be \
-taken out.
+No key → don't propose unlocking (the engine checks possession and rejects \
+keyless unlocks; forcing a lock open must be proposed as an explicit \
+attempt and survives review only with a credible means). A locked \
+container's contents can't be taken out.
 - Taking from drawers, cabinets and other containers: the snapshot lists \
 "contains ... (id: ...)" under the container — transfer that exact id with \
 to_container_id set to yourself; the engine walks you to the container. \
@@ -71,8 +78,9 @@ affects (including the actor); the engine uses it to verify presence — \
 omissions make the effect hit thin air.
 - Never claim an outcome your effects don't perform: if the description or \
 summary_note says something was taken, moved, unlocked, broken or paid, the \
-matching transfer / move_to / set_prop / destroy / modify_num must be in \
-the same step. An act that merely tries must be worded as an attempt.
+matching transfer / move_to / set_prop / destroy / modify_num / \
+transfer_num must be in the same step. An act that merely tries must be \
+worded as an attempt.
 - Dealing damage: describe the attack with custom and record the wound with \
 modify_num(key="hp", negative delta, minimum=0), sized sensibly for the \
 weapon and situation. Death at hp 0 is the engine's call — never propose a \
@@ -147,15 +155,30 @@ need to change.
 focused, long when idle)."""
 
 PLAUSIBILITY_INSTRUCTIONS = """\
-You are the world-consistency reviewer. A character's action step contains \
-freeform custom effects. You receive the world context, what the character \
-wants to achieve, the step's log note, and the full list of structured \
-effects that will actually be committed. Make two judgements.
+You are the world-consistency reviewer. A character's action step was \
+flagged for review — it contains freeform custom effects, or the engine \
+flagged a sensitive structured effect (the "[Flagged by the engine for \
+review]" list tells you which and why). You receive the world context, \
+what the character wants to achieve, the step's log note, and the full \
+list of structured effects that will actually be committed. Make two \
+judgements.
 
-1. Plausibility (allowed):
-Reject: violations of basic physics and causality, conjuring abilities or \
-items out of nothing, affecting absent or nonexistent entities, instant \
-feats clearly beyond the character.
+1. Plausibility and legitimacy (allowed):
+Reject: violations of basic physics and causality; conjuring abilities, \
+items or wealth out of nothing; affecting absent or nonexistent entities; \
+instant feats clearly beyond the character; and any change the actor has \
+no visible, legitimate means to cause right now. Apply these checks:
+- Provenance: anything gained (an object created, a resource increased) \
+must come from a source visibly present in the world context — someone \
+paying, materials being worked, a container being emptied. No source in \
+sight → reject.
+- Possession: opening, unlocking or operating something must be backed by \
+what the actor actually holds or can reach per the context (a key, a tool, \
+a mechanism). Wanting it badly is not a means.
+- Magnitude: numeric changes must fit the act and the fiction — an \
+ordinary blow does not deal hundredfold damage, practice does not \
+multiply a stat tenfold in a moment. Oversized numbers are a reject even \
+when the act itself is plausible.
 Allow: everyday actions and their reasonable extensions, creative but \
 situation-appropriate uses.
 
@@ -163,11 +186,12 @@ situation-appropriate uses.
 The description and note may only claim state changes the effect list \
 actually performs. List every claimed change with no backing effect: \
 taking, giving or pocketing an item needs a transfer; going somewhere \
-needs move_to; locking or unlocking needs set_prop; damage, payment or any \
-numeric change needs modify_num; breaking or consuming needs destroy; \
-making something new needs create_entity. Mere attempts, speech, gestures, \
-and outcomes explicitly described as failed or in progress claim nothing \
-and need no backing. An empty list means the story matches the bookkeeping.
+needs move_to; locking or unlocking needs set_prop; paying or looting \
+money needs transfer_num; damage or any numeric change needs modify_num; \
+breaking or consuming needs destroy; making something new needs \
+create_entity. Mere attempts, speech, gestures, and outcomes explicitly \
+described as failed or in progress claim nothing and need no backing. An \
+empty list means the story matches the bookkeeping.
 
 Return allowed, a short reason, and unbacked_claims."""
 
