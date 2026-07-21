@@ -447,7 +447,9 @@ plans)`). The caller turns the entity list into the genesis event via
 
 Shipped scenarios: **demo.yaml** (forest combat, patrol NPC, death),
 **tavern.yaml** (multi-NPC ensemble, coins-as-props trade, theft detection),
-**manor.yaml** (container exploration, key/lock asymmetry, guardian NPC).
+**manor.yaml** (container exploration, key/lock asymmetry, guardian NPC),
+**dockyard.yaml** (night-time smuggling: three seeded NPCs, a locked
+strongbox + key, bribe money, stealth/social/witness dynamics).
 
 ### CLI (`cli.py`)
 
@@ -501,7 +503,23 @@ Player types "buy an ale from the barkeep":
 | NPC minds | `TestModel(custom_output_args=...)` for fixed `NpcDecision`s (`test_agents`) |
 | director / off-screen | `test_director_offscreen.py` |
 | scenario + save | `test_scenario_persistence.py` (YAML load, save/load round-trip) |
-| live model | manual acceptance only — scripted intent sequences into `submit_intent()` (never hand-played), plus the playtester subagent; history in `docs/playtest_report.md` |
+| live model | manual acceptance only — scripted intent sequences into `submit_intent()` (never hand-played), usually delegated to the dev subagents below; history in `docs/playtest_report.md` |
+
+### Dev subagents (`.claude/agents/`)
+
+Three Claude Code subagents divide the content/QA workflow; none of them
+modifies engine code (fixes always land in the main thread):
+
+- **scenario-designer** — authors new scenario YAMLs and validates them
+  offline (loader + geometry + pathing, no API key).
+- **player** — plays a scenario adaptively in several play styles against
+  the live model and returns experience feedback + a symptom list (no
+  root-causing).
+- **playtester** — QA/diagnosis: runs fixed intent sequences against the
+  live model, captures transcripts, root-causes anomalies to file:line.
+
+Typical chain for new content: scenario-designer → player → fix in main
+thread → playtester to regression-test.
 
 Shared fixtures in `tests/conftest.py` (forest + castle + hero + sword).
 Some fixture data is intentionally Chinese to exercise non-ASCII handling.

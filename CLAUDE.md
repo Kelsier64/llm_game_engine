@@ -173,5 +173,6 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   in `Entity.prop_meta`, rendered in views, and read by the reviewers — so
   emergent state keeps its meaning after the creating event scrolls away.
 - Scenarios: `demo.yaml` (forest combat), `tavern.yaml` (multi-NPC ensemble +
-  trade), `manor.yaml` (container exploration + unlocking). Playtest history
-  and fix log: `docs/playtest_report.md`.
+  trade), `manor.yaml` (container exploration + unlocking), `dockyard.yaml`
+  (night smuggling: locked strongbox + key, bribe money, stealth/witness
+  dynamics). Playtest history and fix log: `docs/playtest_report.md`.
