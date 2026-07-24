@@ -216,3 +216,13 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   In-game `/spawn <brief>` generates a character and drops it into the
   player's location at runtime. Characters carry a `pronouns` prop so the
   game refers to them consistently.
+- Action suggestions (`src/engine/agents/suggest.py`): each turn the CLI
+  offers a numbered menu of 2-4 small-model-generated candidate intents;
+  the player types a number to pick one or types freely as always. A pick
+  is just intent text — it re-enters through `submit_intent` and the full
+  propose/adjudicate pipeline, carrying no authority (the "LLM proposes,
+  engine adjudicates" invariant holds by construction). The suggester is an
+  optional attachment (`GameEngine.attach_suggester` / `suggest_actions`),
+  not part of `AgentSet`; a failed call degrades to an empty menu and never
+  blocks input. `/hints on|off` toggles it (default on; off = no per-turn
+  LLM call).

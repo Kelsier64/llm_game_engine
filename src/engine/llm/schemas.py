@@ -93,6 +93,23 @@ class MemoryWrite(BaseModel):
     importance: int = Field(ge=1, le=10, description="Importance 1-10")
 
 
+class ActionSuggestions(BaseModel):
+    """Candidate next intents offered to the player.
+
+    Plain intent text only: a picked option is fed back through
+    submit_intent and the full propose/adjudicate pipeline exactly like
+    typed input — it carries no authority of its own.
+    """
+
+    options: list[str] = Field(
+        max_length=4,
+        description=(
+            "2-4 short free-text intent sentences the player might type "
+            "next, in English"
+        ),
+    )
+
+
 class NpcDecision(BaseModel):
     """An NPC's decision for its turn."""
 

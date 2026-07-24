@@ -12,6 +12,7 @@ from pathlib import Path
 from engine.agents.director import Director, build_director_agent
 from engine.agents.memory import MemoryStore
 from engine.agents.npc import NpcMind, build_decision_agent
+from engine.agents.suggest import ActionSuggester, build_suggester_agent
 from engine.api import GameEngine
 from engine.core.entity import KIND_CHARACTER
 from engine.core.world import ApplyError, WorldState
@@ -69,12 +70,38 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
             )
             engine.attach_npc(NpcMind(entity.id, decision_agent, memory))
     engine.attach_director(Director(build_director_agent(azure_model("large"))))
+    engine.attach_suggester(
+        ActionSuggester(build_suggester_agent(azure_model("small")))
+    )
     return engine, scenario.player_id
 
 
 def print_observations(engine: GameEngine, player_id: str) -> None:
     for line in engine.perception.drain(player_id):
         print(f"※ {line}")
+
+
+async def print_suggestions(engine: GameEngine, player_id: str) -> list[str]:
+    """Print the numbered action menu and return the list backing it, so a
+    later digit can be mapped to the intent it stands for."""
+    suggestions = await engine.suggest_actions(player_id)
+    for i, option in enumerate(suggestions, 1):
+        print(f"  {i}. {option}")
+    return suggestions
+
+
+def resolve_pick(text: str, suggestions: list[str]) -> str | None:
+    """Map a bare digit to the matching suggestion, or None to fall through.
+
+    Only a single-character digit within range counts as a pick: "10", "0",
+    an out-of-range digit, or any digit when nothing is on offer are all
+    plausible-enough free text and go to the proposer unchanged.
+    """
+    if len(text) == 1 and text.isdigit():
+        index = int(text)
+        if 1 <= index <= len(suggestions):
+            return suggestions[index - 1]
+    return None
 
 
 def parse_prop_value(raw: str) -> str | int | float | bool:
@@ -153,11 +180,17 @@ async def play(engine: GameEngine, player_id: str) -> None:
     print("=" * 60)
     print_observations(engine, player_id)
     print(
-        "Type anything you want to do. Commands: /look to re-render the "
-        "scene, /props <id> to inspect props, /set <id> <key> <value> to "
-        "change one, /spawn <brief> to bring a new character into the scene, "
-        "/quit to leave.\n"
+        "Type anything you want to do, or a number to pick a suggested "
+        "action. Commands: /look to re-render the scene, /props <id> to "
+        "inspect props, /set <id> <key> <value> to change one, /spawn "
+        "<brief> to bring a new character into the scene, /hints on|off to "
+        "toggle action suggestions, /quit to leave.\n"
     )
+
+    hints = True
+    suggestions: list[str] = []
+    if hints:
+        suggestions = await print_suggestions(engine, player_id)
 
     while True:
         try:
@@ -171,13 +204,31 @@ async def play(engine: GameEngine, player_id: str) -> None:
         if text == "/look":
             print(render_actor_view(engine.world, player_id))
             continue
+        if text.startswith("/hints"):
+            arg = text[len("/hints"):].strip().lower()
+            if arg in ("on", "off"):
+                hints = arg == "on"
+                if not hints:
+                    suggestions = []  # stale digits must not fire later
+                print(f"(action hints {arg})")
+            else:
+                state = "on" if hints else "off"
+                print(f"(action hints are {state}; usage: /hints on|off)")
+            continue
         if text.startswith("/props") or text.startswith("/set"):
             handle_prop_command(engine, text)
             continue
         if text.startswith("/spawn"):
             await handle_spawn_command(engine, player_id, text)
             print_observations(engine, player_id)
+            if hints:
+                suggestions = await print_suggestions(engine, player_id)
             continue
+
+        picked = resolve_pick(text, suggestions)
+        if picked is not None:
+            print(f"→ {picked}")  # echo so the player sees what they chose
+            text = picked
 
         result = await engine.submit_intent(player_id, text)
         # The failure narration is the player-facing, in-world explanation;
@@ -190,6 +241,8 @@ async def play(engine: GameEngine, player_id: str) -> None:
         if engine.world.get(player_id).props.get("dead"):
             print("You have fallen. This is where the journey ends.")
             break
+        if hints:
+            suggestions = await print_suggestions(engine, player_id)
         print()
 
     print("Farewell.")

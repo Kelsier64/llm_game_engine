@@ -23,6 +23,7 @@ from engine.resolve.pipeline import AgentSet, ResolvePipeline, ResolveResult
 if TYPE_CHECKING:
     from engine.agents.director import Director
     from engine.agents.npc import NpcMind
+    from engine.agents.suggest import ActionSuggester
 
 EventSubscriber = Callable[[Event], None]
 
@@ -45,6 +46,7 @@ class GameEngine:
         self.scheduler = Scheduler()
         self.npcs: dict[str, NpcMind] = {}
         self.director: Director | None = None
+        self.suggester: ActionSuggester | None = None
         self._subscribers: list[EventSubscriber] = [self.perception.on_event]
         # NPCs whose next wake-up is *reactive* (they were addressed, affected
         # or witnessed something salient). A reactive wake gets a real turn
@@ -264,6 +266,20 @@ class GameEngine:
             self.world.clock.now + timedelta(minutes=director.every_minutes),
             _DIRECTOR_KEY,
         )
+
+    def attach_suggester(self, suggester: ActionSuggester) -> None:
+        self.suggester = suggester
+
+    async def suggest_actions(self, actor_id: str) -> list[str]:
+        """Candidate next intents for a frontend to offer the player.
+
+        Returns [] when no suggester is attached or the call fails. Picked
+        options must be fed back through submit_intent — they are plain
+        intent text and carry no authority of their own.
+        """
+        if self.suggester is None:
+            return []
+        return await self.suggester.suggest(self.world, actor_id)
 
     def _npc_is_offscreen(self, npc_id: str) -> bool:
         if self.player_id is None:

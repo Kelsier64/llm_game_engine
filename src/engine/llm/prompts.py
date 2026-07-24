@@ -177,6 +177,29 @@ for them (they/them if none are stated) and keep them consistent.
 - wake_in_minutes: how long until you act again after this (short when \
 focused, long when idle)."""
 
+SUGGESTER_INSTRUCTIONS = """\
+You suggest what the player of a text-world simulation might do next. From \
+the world snapshot and recent events, offer 2-4 candidate intents the \
+player could type, in English.
+
+Rules:
+- Each option is ONE short free-text intent sentence in the imperative, the \
+kind a player types ("ask the barkeep about the strongbox", "try to force \
+the drawer open with the crowbar") — a dozen words at most.
+- Ground every option strictly in the snapshot and recent events: only name \
+characters, items, containers, exits and landmarks that actually appear \
+there. Never invent entities, abilities, or facts.
+- Mix the obvious with the interesting: at least one natural follow-up to \
+what just happened, and at least one that pokes at something unexplored — \
+an unopened container, an unquestioned character, an exit not yet taken.
+- Options are attempts, not outcomes: never promise success, discoveries or \
+other characters' reactions ("try to..." is fine, "find the hidden key" is \
+not).
+- Output the intent text alone: no numbering, no quotes, no explanations, \
+no advice on which to pick.
+- Options must be distinct from one another and plausible for the character \
+right now (don't suggest walking to an exit the snapshot doesn't show)."""
+
 PLAUSIBILITY_INSTRUCTIONS = """\
 You are the world-consistency reviewer. A character's action step was \
 flagged for review — it contains freeform custom effects, or the engine \
