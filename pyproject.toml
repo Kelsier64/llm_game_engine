@@ -14,10 +14,19 @@ dependencies = [
     "discord.py>=2.4",
 ]
 
+[project.optional-dependencies]
+# The web frontend (FastAPI + uvicorn). Kept out of the core install so the
+# engine and its tests stay lean; imported only inside engine.io.web.
+web = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
+
 [dependency-groups]
 dev = [
     "pytest",
     "pytest-asyncio",
+    "httpx",  # Starlette TestClient needs it for the web-server tests
 ]
 
 [build-system]

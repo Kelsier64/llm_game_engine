@@ -14,11 +14,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 uv sync                                          # install deps (incl. dev group)
+uv sync --extra web                              # + web frontend deps (fastapi, uvicorn)
 uv run pytest                                    # full test suite (no API key needed)
 uv run pytest tests/test_pipeline.py -q          # single file
 uv run pytest tests/test_pipeline.py::test_multi_step_plan_is_atomic  # single test
 uv run python -m engine.io.cli scenarios/demo.yaml   # play (needs Azure creds in .env)
 uv run python -m engine.io.discord_bot               # Discord frontend (needs DISCORD_BOT_TOKEN + Azure creds)
+uv run --extra web python -m engine.io.web           # Web 2D frontend server → http://127.0.0.1:8000 (needs Azure creds; --debug enables debug_set_prop)
 uv run python -m engine.io.generate "<brief>"        # generate a scenario → scenarios/<name>.yaml
 ```
 
