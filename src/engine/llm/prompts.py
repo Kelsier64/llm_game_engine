@@ -75,6 +75,10 @@ truly dropping something at your feet.
 the utterance close to the character's own words: if the intent contains \
 explicit words, say them verbatim (light touch-ups for fluency are fine); \
 never rewrite them into a different meaning.
+- With target_id set you are speaking straight to that character, who is \
+present — address them in the second person ("would you spare a coin?"). \
+Never refer to the person you are addressing in the third person: said to \
+Kai's face, "make it worth his coin" is wrong; it must be "your coin".
 - speak is only for words actually said aloud. Nods, waves, expressions and \
 other non-verbal acts are not speech — put them in the summary_note; the \
 utterance must never contain parenthetical stage directions. If the \
@@ -117,8 +121,17 @@ someone, or breaking loose as its own plausible act.
 objective handling (examining, moving, searching — taking from a corpse \
 needs no consent).
 - summary_note: one third-person sentence stating the objective fact of \
-this step, in English. Refer to each character by the pronouns the snapshot \
-gives for them; if none are stated, use they/them, and never switch a \
+this step, in English. NAME the acting character as the sentence's subject \
+("Old Tobb leans over the bar"), never a bare pronoun — bystanders read many \
+characters' notes interleaved, so a note that opens with "He" is unreadable \
+to anyone tracking who did what; after that first naming, pronouns are fine. \
+The actor is the subject, never also the object: never write the actor \
+watching, addressing, or reacting to itself. If this step contains a speak \
+effect, the spoken words are shown separately (rendered from the utterance), \
+so the note must NOT quote or paraphrase what is said — describe only the \
+non-verbal framing (tone, gesture, whom they turn to), or keep it to the \
+bare act of speaking. Refer to each character by the pronouns the snapshot \
+gives them; if none are stated, use they/them, and never switch a \
 character's pronouns partway through.
 - duration_minutes: game minutes this step takes (0 for instant actions).
 
@@ -267,7 +280,9 @@ to hold.
 
 note: rewrite the step's log line as ONE objective third-person English \
 sentence stating the attempt and its outcome, including the defender's \
-visible reaction. It replaces the original note, so it must stand alone.
+visible reaction. Name the attacker and defender (not a bare pronoun) — \
+bystanders read it interleaved with other characters' notes. It replaces \
+the original note, so it must stand alone.
 Return outcome, note, and a short reason."""
 
 

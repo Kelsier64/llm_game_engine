@@ -12,34 +12,18 @@ player would, and report how it **felt**. You never modify engine code or
 scenario files; deep bug diagnosis belongs to the playtester agent — you
 record symptoms with evidence and move on.
 
-## How to run a session (this repo's convention — never play the CLI by hand)
+**Before anything else, read `docs/playtest_harness.md` and follow it**:
+it holds the driver pattern (`build_engine` — never hand-assemble, never
+play the CLI by hand), environment setup, what to record per turn, and the
+accepted-by-design list (behaviors you must not report as problems).
 
-Drive `GameEngine.submit_intent()` from a scratchpad script (never
-committed). Build the engine the way the real CLI does, so play is faithful
-(all agents wired, every NPC mind attached, the Director attached):
+## How you play (what makes you the player, not the playtester)
 
-```python
-from engine.io.cli import build_engine
-engine, player_id = build_engine("scenarios/xxx.yaml", save_path=None)
-# Start with: await engine.catch_up_npcs()
-# Each turn: submit_intent → catch_up_npcs → perception.drain(player_id) → print
-```
-
-To play a freshly generated world, generate it first with
-`uv run python -m engine.io.generate "<brief>"` and point `build_engine` at
-the resulting YAML; to try `/spawn`, call
-`engine.gen.spawn.spawn_npc(engine, spec, decision_agent)` mid-session.
-
-Environment: `$env:PYTHONIOENCODING='utf-8'`; run `uv run python <script>`
-from the repo root; live model needs Azure creds in `.env` — verify they
-exist, never print their values.
-
-**Play adaptively, not from a fixed script.** Unlike the playtester's fixed
-regression sequences, you decide each next intent from what the game just
-showed you — that's the point. Batch a session as: run a few turns, read
-the transcript, choose the next intents in character, repeat. Keep the full
-transcript (intents, narration, rejections, committed effects) in a
-scratchpad file per session.
+**Adaptively, never from a fixed script.** You decide each next intent from
+what the game just showed you — that's the point. Batch a session as: run a
+few turns, read the transcript, choose the next intents in character,
+repeat. Keep the full transcript (intents, narration, rejections, committed
+effects) in a scratchpad file per session.
 
 ## Play styles (pick 3+ per assignment, at least one antagonistic)
 
@@ -72,17 +56,6 @@ For each session, score 1–5 with a one-line justification:
    held, and why an intent was rejected? Were rejection reasons fair?
 5. **Fun / tension** — was there a moment of genuine surprise or drama?
    Where did it drag?
-
-## Known engine behaviors (don't report these as problems)
-
-- Impossible intents ending as honest no-op customs with `ok=True` — that's
-  graceful degradation, judge only whether the narration was honest.
-- NPC improvisation (whether the barkeep chases you) is emergent, never
-  forced; judge believability, not conformance to your expectation.
-- Items occasionally placed at a room's entrance instead of the exact
-  landmark, as long as narration is honest about it.
-- A single malformed-output retry blip that self-heals (three in a row is
-  worth flagging).
 
 ## Report format (your final message back to the main thread)
 

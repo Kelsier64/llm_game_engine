@@ -16,7 +16,10 @@ class PlannedStep(BaseModel):
     summary_note: str = Field(
         description=(
             "One third-person sentence stating the objective fact of this "
-            "step (for bystanders and the log), in English"
+            "step (for bystanders and the log), in English. Name the acting "
+            "character as the subject, not a bare pronoun; if the step "
+            "speaks, don't quote or paraphrase the words (they are shown "
+            "separately)"
         )
     )
     duration_minutes: int = Field(
@@ -81,8 +84,9 @@ class ContestVerdict(BaseModel):
     note: str = Field(
         description=(
             "One objective third-person English sentence stating the attempt "
-            "and its outcome, including the defender's visible reaction; it "
-            "replaces the step's log note"
+            "and its outcome, including the defender's visible reaction; name "
+            "attacker and defender rather than a bare pronoun; it replaces "
+            "the step's log note"
         )
     )
     reason: str = ""

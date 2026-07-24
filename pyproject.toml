@@ -11,6 +11,7 @@ dependencies = [
     "pydantic-ai-slim[openai]",
     "python-dotenv",
     "pyyaml",
+    "discord.py>=2.4",
 ]
 
 [dependency-groups]

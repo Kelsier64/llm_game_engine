@@ -644,16 +644,21 @@ replay 等值性，屬未來獨立工作；`LocationSpec` + `validate_location` 
 
 ### 開發子代理
 
-兩個 Claude Code 子代理分工 QA 流程（都不修改引擎程式碼，
-修正一律落在主執行緒）：
+三個 Claude Code 子代理分工開發流程（都不修改引擎程式碼，
+修正一律落在主執行緒）。兩個遊玩型代理共用
+`docs/playtest_harness.md` 作為 harness 的唯一事實來源
+（驅動模式、環境、記錄要求、accepted-by-design 清單、
+歷史 bug watch-list——新 bug 類別加在那裡，不加在代理定義檔）：
 
 - **player**——以數種遊玩風格對即時模型自適應地遊玩一個
   scenario，回傳體驗回饋 + 症狀清單（不做根因分析）。
 - **playtester**——QA/診斷：對即時模型執行固定意圖序列、
   擷取逐字稿、把異常根因追到 file:line。
+- **reviewer**——phase commit 前的唯讀審查：以不變式檢查表
+  審 diff，回報 file:line 發現與 ready/needs-changes 判定。
 
 新內容的典型鏈：`engine.io.generate` → player → 在主執行緒
-修正 → playtester 做回歸測試。
+修正 → playtester 做回歸測試 → reviewer → commit。
 
 共用 fixture 在 `tests/conftest.py`（森林 + 城堡 + 英雄 + 劍）。
 部分 fixture 資料刻意使用中文以測試非 ASCII 處理。
