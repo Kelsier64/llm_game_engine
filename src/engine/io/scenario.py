@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 from engine.core.entity import Entity
+from engine.core.prop_classes import PropClasses
 from engine.core.space import Exit, Landmark, Location, SpaceGraph
 
 
@@ -35,6 +36,7 @@ class Scenario:
     start_time: datetime
     player_id: str
     npc_seeds: dict[str, NpcSeed]
+    prop_classes: PropClasses
 
 
 def _tile(value: list[int]) -> tuple[int, int]:
@@ -43,7 +45,15 @@ def _tile(value: list[int]) -> tuple[int, int]:
 
 def load_scenario(path: str | Path) -> Scenario:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return parse_scenario(data, default_name=Path(path).stem)
 
+
+def parse_scenario(data: dict, default_name: str = "scenario") -> Scenario:
+    """Build a Scenario from an already-parsed YAML dict.
+
+    The file-free half of loading: the offline validator and the scenario
+    generator both feed dicts through here without touching the filesystem.
+    """
     locations: dict[str, Location] = {}
     for loc_id, loc in data["locations"].items():
         width, height = loc["size"]
@@ -103,11 +113,22 @@ def load_scenario(path: str | Path) -> Scenario:
     if player_id is None:
         raise ValueError("scenario needs exactly one entity tagged 'player'")
 
+    pc = data.get("prop_classes") or {}
+    # `or ()` (not a get default) so an empty YAML sub-key — `currency:` parsed
+    # as None — is an empty declaration, not a TypeError on the runtime path.
+    prop_classes = PropClasses.defaults().extend(
+        currency=pc.get("currency") or (),
+        terminal=pc.get("terminal") or (),
+        restraint=pc.get("restraint") or (),
+        capped=pc.get("capped") or {},
+    )
+
     return Scenario(
-        name=data.get("name", Path(path).stem),
+        name=data.get("name", default_name),
         space=space,
         entities=entities,
         start_time=datetime.fromisoformat(data["start_time"]),
         player_id=player_id,
         npc_seeds=npc_seeds,
+        prop_classes=prop_classes,
     )

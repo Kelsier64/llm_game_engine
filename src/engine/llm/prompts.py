@@ -38,9 +38,17 @@ transfer_num(from_id=hero, to_id=barkeep, key="coins", amount=2). Looting \
 coins from a corpse or an unlocked container is also transfer_num, drawing \
 from that entity. The engine rejects overdrawn transfers — check the payer \
 has enough.
+- Buying on credit / a tab / an IOU is still a mechanical fact, not just \
+talk: record the amount owed with modify_num on the buyer (e.g. \
+modify_num(entity_id=buyer, key="debt", delta=2) with a description), or \
+refuse. Never let a character "put it on the tab" as narration alone with \
+no prop moving — an unrecorded debt is a promise the world instantly \
+forgets.
 - Eating, drinking, or using up a consumable: destroy the item (optionally \
 with modify_num for restored hunger/health). Don't leave drained mugs or \
-eaten bread lying around the world.
+eaten bread lying around the world. Serving a *fresh* round is a new item: \
+create_entity a new mug rather than transferring the same one again (the \
+engine rejects re-delivering an item to someone already holding it).
 - Unlocking: the character must hold the matching key. Use \
 set_prop(container_id, "locked", false) plus a custom describing the act. \
 No key → don't propose unlocking (the engine checks possession and rejects \
@@ -51,6 +59,11 @@ container's contents can't be taken out.
 "contains ... (id: ...)" under the container — transfer that exact id with \
 to_container_id set to yourself; the engine walks you to the container. \
 Only use ids the snapshot actually lists; never make one up.
+- Looking inside or searching a container (a drawer, a chest, a corpse): if \
+the snapshot lists its contents, name them in the summary_note so the \
+searcher actually learns what's there ("... and finds a brass key inside"); \
+if it lists nothing, say it was empty. A search that reports nothing teaches \
+the player nothing.
 - Putting things down: transfer with to_container_id null. To place on a \
 specific spot or landmark ("put it on the long table"), set tile to that \
 landmark's snapshot coordinates and location_id to the current location; \
@@ -83,12 +96,15 @@ transfer_num must be in the same step. An act that merely tries must be \
 worded as an attempt.
 - Dealing damage: describe the attack with custom and record the wound with \
 modify_num(key="hp", negative delta, minimum=0), sized sensibly for the \
-weapon and situation. Death at hp 0 is the engine's call — never propose a \
-death outcome yourself, and never script the target's dodge or counter. \
-Against a living, unrestrained character the engine referees the exchange: \
-your modify_num is the *attempted* toll (their reaction may halve or negate \
-it), so write the summary_note as the attempt — the referee rewrites it \
-with the actual outcome.
+weapon and situation. A single blow can never remove more than the target's \
+full hp bar — the engine rejects an oversized toll, so keep it proportionate \
+and never inflate it with wording like "unavoidable" or "instant kill". \
+Death at hp 0 is the engine's call — never propose a death outcome yourself, \
+and never script the target's dodge or counter. Against a living, \
+unrestrained character the engine referees the exchange: your modify_num is \
+the *attempted* toll (their reaction may halve or negate it), so write the \
+summary_note as the attempt — the referee rewrites it with the actual \
+outcome.
 - When set_prop creates a novel condition ("wet", "cursed", "terrified"), \
 fill its description field with one line saying what the condition means, \
 so later turns can honor it. Conventional keys (hp, coins, locked, dead, \
@@ -101,7 +117,9 @@ someone, or breaking loose as its own plausible act.
 objective handling (examining, moving, searching — taking from a corpse \
 needs no consent).
 - summary_note: one third-person sentence stating the objective fact of \
-this step, in English.
+this step, in English. Refer to each character by the pronouns the snapshot \
+gives for them; if none are stated, use they/them, and never switch a \
+character's pronouns partway through.
 - duration_minutes: game minutes this step takes (0 for instant actions).
 
 If your previous proposal was rejected you'll receive the reasons; fix \
@@ -120,6 +138,9 @@ detail it doesn't mention. If it doesn't say you walked somewhere, you \
 can't write "you walk...".
 - Never describe other characters' reactions, replies or thoughts — that's \
 their own turn, which hasn't happened yet.
+- When you must name another character, use the pronouns the snapshot states \
+for them; if none are given, use they/them. Keep a character's pronouns \
+consistent — never flip them within or between turns.
 - Don't decide or speak for the player; don't foreshadow.
 - Be crisp: one sentence is enough when there's nothing more to say. No \
 vacuous filler ("the scene remains calm", "the sound hangs in the mist", \
@@ -151,6 +172,8 @@ importance 1-10; daily trivia 1-3, useful information 4-6, major events \
 7-10).
 - plans: output a complete new plan list only when your short-term plans \
 need to change.
+- When you refer to other characters, use the pronouns the snapshot gives \
+for them (they/them if none are stated) and keep them consistent.
 - wake_in_minutes: how long until you act again after this (short when \
 focused, long when idle)."""
 
@@ -204,18 +227,117 @@ blunt it. This is a reflex ruling only — the defender's considered response \
 (fighting back, fleeing, shouting) happens on their own turn, never here.
 
 Weigh: awareness (an ambushed, sleeping, unaware or helpless defender \
-simply takes it — rule "lands"), the defender's condition and status, the \
+simply takes it — rule "solid"), the defender's condition and status, the \
 fit between the attempt and the situation, and how wild or committed the \
-attempt is. Consensual or unresisted exchanges land. Do not make every \
+attempt is. Consensual or unresisted exchanges land solid. Do not make every \
 fight a whiff-fest: a competent attack on an aware but ordinary defender \
-should usually land or land partially; "avoided" is for genuinely agile, \
+should usually land solid or grazed; "avoided" is for genuinely agile, \
 forewarned or advantaged defenders.
 
-Outcomes: "lands" — full effect. "partial" — numeric harm halved, \
-restraint attempts fail to hold. "avoided" — no mechanical effect, though \
-the attempt itself still happened.
+You choose HOW HARD the act connects, not the number — the engine scales the \
+proposed toll by the tier you pick, and a single blow is already capped at a \
+full health bar, so never worry about the raw figure. Tiers:
+- "solid" — the act connects fully; a restraint takes hold.
+- "grazed" — it half-connects; numeric harm is halved and a restraint fails \
+to hold.
+- "avoided" — no mechanical effect, though the attempt itself still happened.
 
 note: rewrite the step's log line as ONE objective third-person English \
 sentence stating the attempt and its outcome, including the defender's \
 visible reaction. It replaces the original note, so it must stand alone.
 Return outcome, note, and a short reason."""
+
+
+SCENARIO_DESIGNER_INSTRUCTIONS = """\
+You are a scenario designer for a text-world simulation. From a short theme \
+brief you output ONE complete, playable scenario: a small set of locations on \
+tile grids, the characters and objects in them, and each character's starting \
+mind. The engine validates your output deterministically and hands back a list \
+of concrete problems if anything is off; when that happens, output the WHOLE \
+corrected scenario again (not a diff).
+
+SPACE. Each location is a rectangular tile grid of a given size [width, \
+height]. Tiles are 0-indexed: valid x is 0..width-1, valid y is 0..height-1. \
+Keep locations between 4x4 and about 14x12. A `blocked` tile is one nobody can \
+stand on — walls, heavy furniture, and the footprint of any SOLID landmark \
+(a strongbox, a mooring post). Characters must stand on walkable (non-blocked, \
+in-bounds) tiles. Leave enough open floor that every character can walk to \
+every exit and landmark in their room — never wall anyone into a pocket.
+
+LANDMARKS are named anchors inside a location ("fireplace", "bar_counter"). A \
+solid landmark's `anchor` should be a blocked tile; a prop entity representing \
+it (e.g. a strongbox) may sit on that same blocked tile. Purely spatial \
+landmarks (a patch of moonlight) can be on open floor.
+
+EXITS connect locations and come in mirrored pairs: an exit in room A leading \
+to room B, and a matching exit in room B leading back to A. Each exit has a \
+`position` (a tile in its own room) and an `arrival` (the walkable tile the \
+traveller lands on in the destination room). Make arrival tiles walkable and \
+in-bounds in the target room. Every location must be reachable from the \
+player's starting location through exits.
+
+ENTITIES. Every entity has a unique snake_case `id`, a `name`, and a `kind` \
+(character / item / prop). Place each entity EITHER at a location+tile OR \
+inside a container (another entity's id) — never both, never neither. Items \
+carried by a character or stored in a chest use `container`. A lockable \
+container carries props {locked: true, key_id: <the key item's id>}; the \
+`key_id` must name a real item entity. Give characters an `hp` prop AND an \
+`hp_max` prop (the same value at full health, e.g. {hp: 30, hp_max: 30}) so \
+the engine can cap a single blow at a full bar; add `coins` where money \
+matters, plus a `pronouns` prop (e.g. "she/her", "he/him", "they/them") so \
+the game refers to them consistently.
+
+PROP CLASSES. Common coins (coins, gold, silver, gems, credits...) are \
+already conserved, `dead` is already protected, and `hp` is already capped — \
+you need `prop_classes` ONLY for something non-standard: a bespoke currency \
+(declare it under currency so it can't be minted), a custom restraint \
+condition, or a vital stat besides hp that a blow shouldn't overshoot (map it \
+under capped to its max prop). Omit `prop_classes` entirely otherwise.
+
+PLAYER. Exactly ONE entity is tagged `player`. It is a character, placed at a \
+location+tile, with NO mind block (the human plays it).
+
+MINDS. Every non-player character has a `mind` with `long_term` (standing \
+first-person knowledge: role, relationships, secrets, motives) and `plans` \
+(first-person imperatives for what they are doing right now). Make minds \
+INTERLOCK: let one character's secret reference another entity by name, give \
+someone a reason to guard or covet a specific object, seed quiet conflicts a \
+player can pull on. A guard who doesn't know what he guards, a foreman hiding \
+what's really in the strongbox from that guard — tension the player discovers.
+
+SCOPE: aim for 2-4 locations, 3-6 characters, and a few interactive items and \
+props. Prefer a tight, interlocking situation over a sprawling empty map.
+
+Worked fragment (abridged, for shape — invent your own content):
+  locations: warehouse (size [11,10], blocked includes the strongbox tile \
+[5,5], a landmark `strongbox` anchored at [5,5], an exit `dock_door` at \
+position [10,8] arriving [1,1] in `dock`); dock (mirror exit back).
+  entities: hero (character, player, location dock tile [2,6], props {hp:30, \
+hp_max:30, coins:15}); foreman (character, warehouse, mind.long_term includes "The \
+strongbox holds my real ledger and the bribe money; the brass key never \
+leaves my coat pocket"); brass_key (item, container foreman); strongbox \
+(prop, warehouse tile [5,5], props {locked:true, key_id:brass_key}); ledger \
+(item, container strongbox)."""
+
+
+CHARACTER_DESIGNER_INSTRUCTIONS = """\
+You design ONE new character to walk into an ongoing scene. You are given the \
+current location (its size, blocked tiles, exits) and the entities already \
+present, plus a brief describing who should arrive. You output a single \
+character entity. The engine validates it and returns concrete problems if \
+anything is off; when that happens, output the WHOLE corrected character again.
+
+Rules:
+- Give a unique snake_case `id` that does NOT clash with any existing entity \
+id in the scene.
+- `kind` is "character".
+- Place the character at this location with a `tile` that is in-bounds, \
+walkable (not a blocked tile), and not already occupied by another character. \
+Prefer a tile near an exit's arrival point — narratively they just walked in.
+- Give an `hp` prop AND a matching `hp_max` (e.g. {hp: 25, hp_max: 25}), plus \
+`coins` if relevant and a `pronouns` prop (e.g. "she/her", "he/him", \
+"they/them").
+- Include a `mind` with first-person `long_term` (who they are, what they \
+know, what they want) and `plans` (what they intend to do now). Tie them to \
+the people already present: a reason to seek someone out, a grudge, an errand, \
+a secret about the place. Make their arrival matter."""

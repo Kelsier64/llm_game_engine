@@ -18,7 +18,7 @@ def make_agents(
     allowed: bool = True,
     reason: str = "",
     unbacked: list[str] | None = None,
-    contest_outcome: str = "lands",
+    contest_outcome: str = "solid",
     contest_note: str = "",
 ) -> AgentSet:
     return AgentSet(
@@ -602,11 +602,11 @@ CONTEST_ATTACK = {
 }
 
 
-async def test_contest_partial_halves_damage_and_rewrites_note(world: WorldState):
+async def test_contest_grazed_halves_damage_and_rewrites_note(world: WorldState):
     _spawn_defender(world)
     agents = make_agents(
         proposer_stub(CONTEST_ATTACK),
-        contest_outcome="partial",
+        contest_outcome="grazed",
         contest_note="The hunter twists aside; the blade only grazes his shoulder.",
     )
     result = await ResolvePipeline(world, agents).resolve("hero", "砍他")
@@ -614,6 +614,15 @@ async def test_contest_partial_halves_damage_and_rewrites_note(world: WorldState
     assert result.ok
     assert world.get("npc").props["hp"] == 6.0  # -8 halved to -4
     assert "grazes" in result.event.note  # referee note replaced the step note
+
+
+async def test_contest_solid_lands_full_damage(world: WorldState):
+    _spawn_defender(world)  # hp 10
+    agents = make_agents(proposer_stub(CONTEST_ATTACK), contest_outcome="solid")
+    result = await ResolvePipeline(world, agents).resolve("hero", "砍他")
+
+    assert result.ok
+    assert world.get("npc").props["hp"] == 2.0  # full -8 lands on "solid"
 
 
 async def test_contest_avoided_strips_the_toll_but_keeps_the_attempt(
@@ -816,3 +825,205 @@ async def test_taking_held_item_is_rejected(world: WorldState):
 
     assert not result.ok
     assert any("is held by" in p for p in result.problems)
+
+
+# --------------------------------------------------------- magnitude cap (工事一)
+
+
+def test_hostile_magnitude_over_full_bar_is_rejected(world: WorldState):
+    # A -999 blow on a 10-hp target is rejected outright: the proposer doesn't
+    # get to dictate an overwhelming number. A sane toll passes the guard.
+    from engine.core import ModifyNum
+    from engine.resolve.expand import expand_effects
+
+    _spawn_defender(world, props={"hp": 10})
+    over = expand_effects(
+        world, "hero", [ModifyNum(entity_id="npc", key="hp", delta=-999, minimum=0)]
+    )
+    assert any("single blow cannot take more" in p for p in over.problems)
+
+    ok = expand_effects(
+        world, "hero", [ModifyNum(entity_id="npc", key="hp", delta=-8, minimum=0)]
+    )
+    assert ok.problems == []  # a plausible toll is left for the referee to scale
+
+
+def test_hostile_magnitude_uses_hp_max_not_current(world: WorldState):
+    # A wounded target (hp 3, hp_max 35): a heavy but plausible blow is capped
+    # by the FULL bar, not the sliver of health left.
+    from engine.core import ModifyNum
+    from engine.resolve.expand import expand_effects
+
+    _spawn_defender(world, props={"hp": 3, "hp_max": 35})
+    ok = expand_effects(
+        world, "hero", [ModifyNum(entity_id="npc", key="hp", delta=-20, minimum=0)]
+    )
+    assert ok.problems == []
+    over = expand_effects(
+        world, "hero", [ModifyNum(entity_id="npc", key="hp", delta=-40, minimum=0)]
+    )
+    assert any("single blow cannot take more" in p for p in over.problems)
+
+
+async def test_magnitude_cap_protects_a_helpless_target(world: WorldState):
+    # The contest referee is skipped for a bound target — so without the guard,
+    # a -999 blow would land in full. The cap runs first and rejects it.
+    big_attack = {
+        "effects": [
+            {
+                "type": "custom",
+                "description": "亞拉岡對綁住的獵人猛砍。",
+                "entity_ids": ["hero", "npc"],
+            },
+            {"type": "modify_num", "entity_id": "npc", "key": "hp", "delta": -999, "minimum": 0},
+        ],
+        "summary_note": "亞拉岡朝綁住的獵人揮出致命一擊。",
+        "duration_minutes": 1,
+    }
+    _spawn_defender(world, props={"hp": 10, "bound": True})
+    pipeline = ResolvePipeline(world, make_agents(proposer_stub(big_attack)))
+    result = await pipeline.resolve("hero", "一擊斃了他")
+
+    assert not result.ok
+    assert any("single blow cannot take more" in p for p in result.problems)
+    assert world.get("npc").props["hp"] == 10  # untouched
+
+
+# ------------------------------------------- scenario-declared prop classes (地基)
+
+
+def test_scenario_declared_currency_cannot_be_minted(space, start_time):
+    from engine.core import Entity, ModifyNum, PropClasses, WorldState
+    from engine.resolve.expand import expand_effects
+
+    hero = Entity(
+        id="hero", kind="character", name="Aragorn",
+        location_id="forest", tile=(1, 1), props={"shards": 5},
+    )
+    mint = [ModifyNum(entity_id="hero", key="shards", delta=50)]
+
+    # Declared as currency → conserved: a bare positive modify_num is rejected.
+    declared = WorldState.genesis(
+        space, [hero], start_time, PropClasses.defaults().extend(currency=["shards"])
+    )
+    exp = expand_effects(declared, "hero", mint)
+    assert any("cannot increase out of nowhere" in p for p in exp.problems)
+
+    # Undeclared in a default world → just an ordinary numeric prop, allowed.
+    plain = WorldState.genesis(space, [hero.model_copy(deep=True)], start_time)
+    assert expand_effects(plain, "hero", mint).problems == []
+
+
+def test_hostile_magnitude_split_across_effects_is_capped(world: WorldState):
+    # The per-effect cap can't see siblings; two -20 on a 35-hp target sum to
+    # -40 and must be rejected by the cross-effect batch check.
+    from engine.core import ModifyNum
+    from engine.resolve.expand import expand_effects
+
+    _spawn_defender(world, props={"hp": 35, "hp_max": 35})
+    split = expand_effects(
+        world,
+        "hero",
+        [
+            ModifyNum(entity_id="npc", key="hp", delta=-20, minimum=0),
+            ModifyNum(entity_id="npc", key="hp", delta=-20, minimum=0),
+        ],
+    )
+    assert any("combined change" in p for p in split.problems)
+
+    # A combined toll within the bar is fine.
+    ok = expand_effects(
+        world,
+        "hero",
+        [
+            ModifyNum(entity_id="npc", key="hp", delta=-6, minimum=0),
+            ModifyNum(entity_id="npc", key="hp", delta=-6, minimum=0),
+        ],
+    )
+    assert ok.problems == []
+
+
+def test_declared_capped_stat_is_magnitude_capped(space, start_time):
+    # A scenario-declared capped stat (sanity->sanity_max) gets the same
+    # single-blow ceiling as the built-in hp.
+    from engine.core import Entity, ModifyNum, PropClasses, WorldState
+    from engine.resolve.expand import expand_effects
+
+    hero = Entity(
+        id="hero", kind="character", name="Aragorn",
+        location_id="forest", tile=(1, 1), props={"hp": 30, "hp_max": 30},
+    )
+    npc = Entity(
+        id="npc", kind="character", name="Seer",
+        location_id="forest", tile=(3, 7), props={"sanity": 12, "sanity_max": 40},
+    )
+    pc = PropClasses.defaults().extend(capped={"sanity": "sanity_max"})
+    w = WorldState.genesis(space, [hero, npc], start_time, pc)
+
+    over = expand_effects(
+        w, "hero", [ModifyNum(entity_id="npc", key="sanity", delta=-50)]
+    )
+    assert any("ceiling" in p for p in over.problems)  # 50 > sanity_max 40
+    ok = expand_effects(
+        w, "hero", [ModifyNum(entity_id="npc", key="sanity", delta=-30)]
+    )
+    assert ok.problems == []  # 30 <= 40, capped by sanity_max not current 12
+
+
+# ------------------------------------------ restraint through the contest (工事二)
+
+
+RESTRAIN_ATTEMPT = {
+    "effects": [
+        {
+            "type": "custom",
+            "description": "亞拉岡撲上去要壓制老獵人。",
+            "entity_ids": ["hero", "npc"],
+        },
+        {"type": "set_prop", "entity_id": "npc", "key": "immobilized", "value": True},
+    ],
+    "summary_note": "亞拉岡試圖壓制老獵人。",
+    "duration_minutes": 1,
+}
+
+
+async def test_contest_solid_holds_the_restraint(world: WorldState):
+    _spawn_defender(world)  # living, unrestrained → the referee is consulted
+    agents = make_agents(proposer_stub(RESTRAIN_ATTEMPT), contest_outcome="solid")
+    result = await ResolvePipeline(world, agents).resolve("hero", "壓制他")
+
+    assert result.ok
+    assert world.get("npc").props.get("immobilized") is True  # hold took
+
+
+async def test_contest_grazed_drops_the_restraint(world: WorldState):
+    _spawn_defender(world)
+    agents = make_agents(proposer_stub(RESTRAIN_ATTEMPT), contest_outcome="grazed")
+    result = await ResolvePipeline(world, agents).resolve("hero", "壓制他")
+
+    assert result.ok
+    assert not world.get("npc").props.get("immobilized")  # hold slipped
+    assert any(e.type == "custom" for e in result.event.effects)  # attempt still logged
+
+
+async def test_contest_avoided_drops_the_restraint(world: WorldState):
+    _spawn_defender(world)
+    agents = make_agents(proposer_stub(RESTRAIN_ATTEMPT), contest_outcome="avoided")
+    result = await ResolvePipeline(world, agents).resolve("hero", "壓制他")
+
+    assert result.ok
+    assert not world.get("npc").props.get("immobilized")
+
+
+def test_contest_multiplier_map_covers_every_verdict_tier():
+    # A contract test: every ContestVerdict.outcome literal must have a
+    # multiplier, so renaming/adding a tier without updating the engine map
+    # fails here instead of silently dealing full damage via .get(..., 1.0).
+    from typing import get_args
+
+    from engine.llm.schemas import ContestVerdict
+    from engine.resolve.pipeline import _CONTEST_MULTIPLIER, _RESTRAINT_HOLDS
+
+    tiers = set(get_args(ContestVerdict.model_fields["outcome"].annotation))
+    assert tiers == set(_CONTEST_MULTIPLIER)
+    assert _RESTRAINT_HOLDS <= set(_CONTEST_MULTIPLIER)

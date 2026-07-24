@@ -3,9 +3,59 @@ from pathlib import Path
 from engine.api import GameEngine
 from engine.core import SetProp, WorldState
 from engine.io.persistence import SaveFile
-from engine.io.scenario import load_scenario
+from engine.io.scenario import load_scenario, parse_scenario
 
 DEMO = Path(__file__).parent.parent / "scenarios" / "demo.yaml"
+
+
+def _scenario_dict(**prop_classes) -> dict:
+    """A minimal one-location scenario dict, optionally with prop_classes."""
+    data = {
+        "name": "decl",
+        "start_time": "1200-01-01T12:00",
+        "locations": {"room": {"name": "Room", "size": [5, 5]}},
+        "entities": [
+            {
+                "id": "hero", "kind": "character", "name": "Hero",
+                "tags": ["player"], "location": "room", "tile": [1, 1],
+                "props": {"hp": 20, "hp_max": 20, "shards": 3},
+            }
+        ],
+    }
+    if prop_classes:
+        data["prop_classes"] = prop_classes
+    return data
+
+
+def test_parse_scenario_builds_declared_prop_classes():
+    scenario = parse_scenario(
+        _scenario_dict(currency=["shards"], capped={"sanity": "sanity_max"})
+    )
+    assert scenario.prop_classes.is_currency("shards")  # declared
+    assert scenario.prop_classes.is_currency("coins")   # default kept
+    assert scenario.prop_classes.is_capped("sanity")
+
+
+def test_parse_scenario_tolerates_empty_prop_class_subkey():
+    # An empty YAML sub-key parses to None; the runtime (unvalidated) path must
+    # not crash on it.
+    scenario = parse_scenario(_scenario_dict(currency=["shards"], terminal=None))
+    assert scenario.prop_classes.is_currency("shards")
+
+
+def test_replay_preserves_declared_prop_classes():
+    # A save reloaded WITHOUT its scenario's prop_classes would silently drop
+    # currency conservation / extra caps. Replaying with them keeps enforcement
+    # and stays snapshot-equal.
+    scenario = parse_scenario(_scenario_dict(currency=["shards"]))
+    world = WorldState.genesis(
+        scenario.space, scenario.entities, scenario.start_time, scenario.prop_classes
+    )
+    rebuilt = WorldState.replay(
+        scenario.space, world.log.events, scenario.start_time, scenario.prop_classes
+    )
+    assert rebuilt.snapshot() == world.snapshot()
+    assert rebuilt.prop_classes.is_currency("shards")
 
 
 def test_load_demo_scenario():

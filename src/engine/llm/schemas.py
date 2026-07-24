@@ -68,11 +68,14 @@ class ContestVerdict(BaseModel):
     considered response still comes on their own (reactively woken) turn.
     """
 
-    outcome: Literal["lands", "partial", "avoided"] = Field(
+    outcome: Literal["avoided", "grazed", "solid"] = Field(
         description=(
-            '"lands" (full effect), "partial" (numeric harm halved, restraints '
-            'fail to hold), or "avoided" (no mechanical effect; the attempt '
-            "still happened)"
+            "How hard the act connects, a graded scale the engine turns into a "
+            'toll multiplier: "avoided" (0x — no mechanical effect, though the '
+            'attempt still happened), "grazed" (half the numeric harm; a '
+            'restraint attempt fails to hold), or "solid" (full effect; a '
+            "restraint holds). You pick the tier, not the number — the engine "
+            "scales the proposed toll"
         )
     )
     note: str = Field(

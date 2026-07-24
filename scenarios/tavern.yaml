@@ -48,6 +48,7 @@ entities:
     tile: [5, 4]
     props:
       hp: 30
+      hp_max: 30
       coins: 8
 
   - id: barkeep
@@ -58,6 +59,7 @@ entities:
     tile: [2, 6]
     props:
       hp: 40
+      hp_max: 40
       coins: 50
     mind:
       long_term:
@@ -76,6 +78,7 @@ entities:
     tile: [8, 1]
     props:
       hp: 25
+      hp_max: 25
       coins: 1
     mind:
       long_term:

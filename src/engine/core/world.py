@@ -27,6 +27,7 @@ from engine.core.effects import (
 )
 from engine.core.entity import SYSTEM_ACTOR, Entity, Tile
 from engine.core.events import Event, EventLog
+from engine.core.prop_classes import PropClasses
 from engine.core.space import SpaceGraph
 
 
@@ -39,8 +40,17 @@ class ApplyError(Exception):
 
 
 class WorldState:
-    def __init__(self, space: SpaceGraph, start_time: datetime) -> None:
+    def __init__(
+        self,
+        space: SpaceGraph,
+        start_time: datetime,
+        prop_classes: PropClasses | None = None,
+    ) -> None:
         self.space = space
+        # Immutable world config, like `space`: the rule-relevant meaning of
+        # prop keys (currency / terminal / restraint / capped). Guards read it
+        # off the world so a scenario's declarations reach every defence.
+        self.prop_classes = prop_classes or PropClasses.defaults()
         self.clock = GameClock(start_time)
         self.log = EventLog()
         self.entities: dict[str, Entity] = {}
@@ -48,14 +58,15 @@ class WorldState:
     # ------------------------------------------------------------- lifecycle
 
     def fork(self) -> WorldState:
-        """A throwaway copy for planning: the same (immutable) space, deep-copied
-        entities, the clock at the current time, and an empty log.
+        """A throwaway copy for planning: the same (immutable) space and
+        prop-class table, deep-copied entities, the clock at the current time,
+        and an empty log.
 
         Committing to a fork threads state across a multi-step plan so each step
         is validated against the result of the previous ones — without touching
         the canonical log until the whole plan is known to succeed.
         """
-        twin = WorldState(self.space, self.clock.now)
+        twin = WorldState(self.space, self.clock.now, self.prop_classes)
         twin.entities = {
             eid: entity.model_copy(deep=True) for eid, entity in self.entities.items()
         }
@@ -63,20 +74,28 @@ class WorldState:
 
     @classmethod
     def genesis(
-        cls, space: SpaceGraph, entities: Iterable[Entity], start_time: datetime
+        cls,
+        space: SpaceGraph,
+        entities: Iterable[Entity],
+        start_time: datetime,
+        prop_classes: PropClasses | None = None,
     ) -> WorldState:
         """Create a world whose initial population is itself an event, so the
         log alone reconstructs everything."""
-        world = cls(space, start_time)
+        world = cls(space, start_time, prop_classes)
         effects: list[Effect] = [CreateEntity(entity=e) for e in entities]
         world.commit(SYSTEM_ACTOR, effects, note="The world begins.")
         return world
 
     @classmethod
     def replay(
-        cls, space: SpaceGraph, events: Iterable[Event], start_time: datetime
+        cls,
+        space: SpaceGraph,
+        events: Iterable[Event],
+        start_time: datetime,
+        prop_classes: PropClasses | None = None,
     ) -> WorldState:
-        world = cls(space, start_time)
+        world = cls(space, start_time, prop_classes)
         for event in events:
             world.clock.advance_to(event.game_time)
             problems = world._validate_all(event.effects)
@@ -148,7 +167,16 @@ class WorldState:
                     return problems
                 if effect.to_container_id is not None:
                     container = need(effect.to_container_id)
-                    if container is not None and self._would_cycle(
+                    if effect.to_container_id == entity.container_id:
+                        # A no-op re-delivery: the item is already inside the
+                        # target. Left unguarded this let one mug of ale be
+                        # "served" to the same holder every round — fiction
+                        # moving while state stayed put.
+                        problems.append(
+                            f"{effect.entity_id} is already inside "
+                            f"{effect.to_container_id}; nothing to transfer"
+                        )
+                    elif container is not None and self._would_cycle(
                         effect.entity_id, effect.to_container_id
                     ):
                         problems.append(
@@ -226,6 +254,39 @@ class WorldState:
         problems: list[str] = []
         for i, effect in enumerate(effects):
             problems.extend(f"effect[{i}]: {p}" for p in self.validate_effect(effect))
+        problems.extend(self._batch_problems(effects))
+        return problems
+
+    def _batch_problems(self, effects: list[Effect]) -> list[str]:
+        """Cross-effect checks a single commit must satisfy — things
+        `validate_effect` can't see because it judges each effect against the
+        pre-apply state in isolation.
+
+        Movement legitimately repeats an entity (A* expands a walk into many
+        MoveTo), so only Transfer and CreateEntity are policed here.
+        """
+        problems: list[str] = []
+        created: set[str] = set()
+        transferred: set[str] = set()
+        for effect in effects:
+            if isinstance(effect, CreateEntity):
+                # Two creates of the same id in one commit both pass the
+                # per-effect "id already exists" check (nothing is applied
+                # during validation), then the later apply silently overwrites.
+                if effect.entity.id in created:
+                    problems.append(
+                        f"entity id created twice in one commit: {effect.entity.id}"
+                    )
+                created.add(effect.entity.id)
+            elif isinstance(effect, Transfer):
+                # Give-then-drop of the same item in one step: the log narrates
+                # a handover but the item ends wherever the last effect put it.
+                if effect.entity_id in transferred:
+                    problems.append(
+                        f"{effect.entity_id} is transferred twice in one commit; "
+                        "an item can only end up in one place"
+                    )
+                transferred.add(effect.entity_id)
         return problems
 
     def _would_cycle(self, entity_id: str, container_id: str) -> bool:

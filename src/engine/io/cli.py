@@ -15,11 +15,17 @@ from engine.agents.npc import NpcMind, build_decision_agent
 from engine.api import GameEngine
 from engine.core.entity import KIND_CHARACTER
 from engine.core.world import ApplyError, WorldState
+from engine.gen.generate import (
+    GenerationFailed,
+    build_character_agent,
+    generate_character,
+)
+from engine.gen.spawn import spawn_npc
 from engine.io.persistence import SaveFile
 from engine.io.scenario import load_scenario
 from engine.llm.models import azure_model
 from engine.resolve.pipeline import build_agents
-from engine.resolve.view import render_actor_view
+from engine.resolve.view import fmt_prop_value, render_actor_view
 
 
 def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine, str]:
@@ -32,11 +38,16 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
         events = []
 
     if events:
-        world = WorldState.replay(scenario.space, events, scenario.start_time)
+        world = WorldState.replay(
+            scenario.space, events, scenario.start_time, scenario.prop_classes
+        )
         print(f"Save loaded: {len(events)} events replayed.")
     else:
         world = WorldState.genesis(
-            scenario.space, scenario.entities, scenario.start_time
+            scenario.space,
+            scenario.entities,
+            scenario.start_time,
+            scenario.prop_classes,
         )
 
     agents = build_agents(
@@ -86,7 +97,11 @@ def handle_prop_command(engine: GameEngine, text: str) -> None:
     try:
         if parts[0] == "/props":
             entity = engine.world.get(parts[1])
-            print(f"{entity.name} ({entity.id}) props: {entity.props or '(none)'}")
+            shown = (
+                ", ".join(f"{k}={fmt_prop_value(v)}" for k, v in entity.props.items())
+                or "(none)"
+            )
+            print(f"{entity.name} ({entity.id}) props: {shown}")
         else:  # /set
             _, entity_id, key, raw = parts[0], parts[1], parts[2], " ".join(parts[3:])
             if not raw:
@@ -100,6 +115,35 @@ def handle_prop_command(engine: GameEngine, text: str) -> None:
         print(f"({e.args[0]})")
 
 
+async def handle_spawn_command(engine: GameEngine, player_id: str, text: str) -> None:
+    """`/spawn <brief>` generates a new character and drops it into the
+    player's current location — the runtime side of scenario generation."""
+    brief = text[len("/spawn"):].strip()
+    if not brief:
+        print("(usage: /spawn <description of the character to bring in>)")
+        return
+    location_id = engine.world.get(player_id).location_id
+    if location_id is None:
+        print("(there is no scene here for someone to walk into)")
+        return
+
+    char_agent = build_character_agent(azure_model("medium"))
+    decision_agent = build_decision_agent(azure_model("small"))
+    print(f"Conjuring a newcomer: {brief!r}...")
+    try:
+        spec = await generate_character(char_agent, brief, engine.world, location_id)
+    except GenerationFailed as e:
+        print("(could not create a valid character:)")
+        for problem in e.problems:
+            print(f"   - {problem}")
+        return
+    entity = spawn_npc(engine, spec, decision_agent)
+    print(f"{entity.name} ({entity.id}) steps into the scene.")
+    # Let the newcomer and the people already here react to the arrival now,
+    # rather than freezing until the player's next action.
+    await engine.catch_up_npcs()
+
+
 async def play(engine: GameEngine, player_id: str) -> None:
     # NPCs act first, so the opening view reflects where everyone actually is
     # (an NPC may have walked off during the catch-up).
@@ -111,7 +155,8 @@ async def play(engine: GameEngine, player_id: str) -> None:
     print(
         "Type anything you want to do. Commands: /look to re-render the "
         "scene, /props <id> to inspect props, /set <id> <key> <value> to "
-        "change one, /quit to leave.\n"
+        "change one, /spawn <brief> to bring a new character into the scene, "
+        "/quit to leave.\n"
     )
 
     while True:
@@ -129,12 +174,17 @@ async def play(engine: GameEngine, player_id: str) -> None:
         if text.startswith("/props") or text.startswith("/set"):
             handle_prop_command(engine, text)
             continue
+        if text.startswith("/spawn"):
+            await handle_spawn_command(engine, player_id, text)
+            print_observations(engine, player_id)
+            continue
 
         result = await engine.submit_intent(player_id, text)
+        # The failure narration is the player-facing, in-world explanation;
+        # result.problems are the engine's correction signal to the model and
+        # read as internal jargon ("add the matching effect…"), so they stay
+        # out of the player's view.
         print(result.narration)
-        if not result.ok:
-            for problem in result.problems:
-                print(f"  ({problem})")
         await engine.catch_up_npcs()  # NPCs live through the time you spent
         print_observations(engine, player_id)
         if engine.world.get(player_id).props.get("dead"):

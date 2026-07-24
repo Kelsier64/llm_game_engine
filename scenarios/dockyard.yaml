@@ -59,6 +59,7 @@ entities:
     tile: [2, 6]
     props:
       hp: 30
+      hp_max: 30
       coins: 15
 
   - id: watchman
@@ -69,6 +70,7 @@ entities:
     tile: [5, 7]
     props:
       hp: 35
+      hp_max: 35
     mind:
       long_term:
         - I am paid by the customs house to guard this warehouse and everything in it, especially the strongbox.
@@ -87,6 +89,7 @@ entities:
     tile: [8, 3]
     props:
       hp: 25
+      hp_max: 25
       coins: 40
     mind:
       long_term:
@@ -107,6 +110,7 @@ entities:
     tile: [6, 3]
     props:
       hp: 20
+      hp_max: 20
       coins: 3
     mind:
       long_term:

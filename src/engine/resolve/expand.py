@@ -18,7 +18,7 @@ from engine.core.effects import Effect, MoveTo, Transfer
 from engine.core.entity import KIND_CHARACTER
 from engine.core.pathfind import astar
 from engine.core.world import WorldState
-from engine.resolve.guards import GuardContext, run_guards
+from engine.resolve.guards import GuardContext, magnitude_batch_problem, run_guards
 
 
 @dataclass
@@ -157,6 +157,12 @@ def expand_effects(
                 result.effects.append(fixed)
             case _:
                 result.effects.append(effect)
+
+    # Cross-effect magnitude ceiling: the per-effect guard can't see siblings,
+    # so a hostile toll split across several modify_num is caught here.
+    batch_problem = magnitude_batch_problem(world, actor_id, result.effects)
+    if batch_problem:
+        result.problems.append(batch_problem)
 
     result.final_location_id = cur_loc
     return result

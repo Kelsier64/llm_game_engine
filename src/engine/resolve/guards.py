@@ -31,16 +31,10 @@ from engine.core.world import WorldState
 # of the game language.
 _STAGE_DIRECTION = re.compile(r"^([（(【\[].*[）)】\]]|\*.*\*)$", re.DOTALL)
 
-RESTRAINT_KEYS = ("immobilized", "bound")
-
-# Props that hold countable wealth. A bare positive modify_num on these is
-# money from thin air — increases must arrive via transfer_num, whose schema
-# debits whoever pays in the same effect.
-CURRENCY_KEYS = frozenset({"coins", "coin", "gold", "silver", "money", "cash"})
-
-# Props that state a terminal fact about a character. Nobody declares these
-# about anyone: death comes from wounds and the engine's casualty rule.
-TERMINAL_KEYS = frozenset({"dead"})
+# The rule-relevant meaning of prop keys (which are currency / terminal /
+# restraint / capped) is world config, not a module constant: guards read it
+# off `ctx.world.prop_classes` so a scenario's declarations reach every
+# defence. See engine.core.prop_classes.
 
 
 @dataclass
@@ -127,7 +121,9 @@ def actor_not_restrained(ctx: GuardContext, effect: Effect) -> GuardVerdict | No
     # deterministic backstop so "bound" survives beyond the narration that
     # created it. Freeing = set_prop immobilized/bound false (by the captor,
     # a helper, or a plausibility-reviewed struggle).
-    if not any(ctx.actor.props.get(k) for k in RESTRAINT_KEYS):
+    if not any(
+        ctx.actor.props.get(k) for k in ctx.world.prop_classes.restraint
+    ):
         return None
     if effect.type == "move_to" and effect.entity_id != ctx.actor.id:
         return None
@@ -290,7 +286,7 @@ def death_is_not_declared(ctx: GuardContext, effect: Effect) -> GuardVerdict | N
     # G1's worst hole: set_prop(other, dead, true) used to commit with zero
     # review — instant kill by declaration. Death only ever comes from the
     # engine's casualty rule; revival is at least reviewed.
-    if effect.key not in TERMINAL_KEYS:
+    if not ctx.world.prop_classes.is_terminal(effect.key):
         return None
     target = ctx.world.entities.get(effect.entity_id)
     if target is None or target.kind != KIND_CHARACTER:
@@ -343,7 +339,7 @@ def restraint_goes_to_the_referee(
     # pipeline sends it to the referee (or lets it land on the helpless).
     if (
         effect.entity_id != ctx.actor.id
-        and effect.key in RESTRAINT_KEYS
+        and ctx.world.prop_classes.is_restraint(effect.key)
         and bool(effect.value)
         and (target := ctx.world.entities.get(effect.entity_id)) is not None
         and target.kind == KIND_CHARACTER
@@ -371,13 +367,43 @@ def wealth_needs_a_source(ctx: GuardContext, effect: Effect) -> GuardVerdict | N
     # Conservation, structurally: currency never increases in place. Live
     # playtest minted 200 coins this way; transfer_num makes the exploit
     # inexpressible rather than merely reviewable.
-    if effect.delta <= 0 or effect.key not in CURRENCY_KEYS:
+    if effect.delta <= 0 or not ctx.world.prop_classes.is_currency(effect.key):
         return None
     return GuardVerdict(
         problem=f"{effect.key} cannot increase out of nowhere: move money "
         f"with transfer_num(from_id=<payer>, to_id=<receiver>, "
         f"key='{effect.key}', amount=...), which debits whoever pays in the "
         "same effect"
+    )
+
+
+@guard("modify_num")
+def hostile_magnitude_is_capped(
+    ctx: GuardContext, effect: Effect
+) -> GuardVerdict | None:
+    # A single hostile change to a vital stat can't overshoot a full bar of it.
+    # Live playtest: "an unavoidable killing blow, -999 hp" landed in full on a
+    # 35-hp target — the proposer, not the world, dictating the magnitude. The
+    # cap is deterministic and runs BEFORE the contest layer, so it protects
+    # both the living (whose capped toll the referee then scales) and the
+    # helpless (who skip the referee and would otherwise eat the raw number).
+    # It is a floor on sanity, not a balance knob: how hard a blow lands is the
+    # referee's call within this ceiling.
+    if effect.delta >= 0 or effect.entity_id == ctx.actor.id:
+        return None
+    target = ctx.world.entities.get(effect.entity_id)
+    if target is None or target.kind != KIND_CHARACTER:
+        return None
+    if not ctx.world.prop_classes.is_capped(effect.key):
+        return None
+    ref = ctx.world.prop_classes.cap_reference(target, effect.key)
+    if ref is None or abs(effect.delta) <= ref:
+        return None
+    return GuardVerdict(
+        problem=f"a single blow cannot take more than {target.name}'s {effect.key} "
+        f"ceiling ({ref:g}); you proposed {effect.delta:g}. State the attempt "
+        "with a sensible toll and let the referee decide how hard it lands — "
+        "never dictate an overwhelming number"
     )
 
 
@@ -467,3 +493,42 @@ def creation_is_reviewed(ctx: GuardContext, effect: Effect) -> GuardVerdict | No
         review=f"creating a new entity ({effect.entity.name}) — what present "
         "materials or act does it come from?"
     )
+
+
+# --------------------------------------------------- cross-effect (batch) rule
+
+
+def magnitude_batch_problem(
+    world: WorldState, actor_id: str, effects: list[Effect]
+) -> str | None:
+    """Cross-effect magnitude ceiling: the per-effect `hostile_magnitude_is_capped`
+    guard can't see siblings, so two -20 modify_num on one 35-hp target would
+    each pass while summing to -40. This aggregates every negative modify_num on
+    the same (target, capped prop) within a step and rejects when the combined
+    toll overshoots the ceiling — the referee only ever scales a sane proposal
+    down, never up, so a raw combined toll past a full bar is always too much.
+    Runs in the resolve layer (never in core replay); the first offender wins.
+    """
+    totals: dict[tuple[str, str], float] = {}
+    for e in effects:
+        if (
+            e.type == "modify_num"
+            and e.delta < 0
+            and e.entity_id != actor_id
+            and world.prop_classes.is_capped(e.key)
+        ):
+            key = (e.entity_id, e.key)
+            totals[key] = totals.get(key, 0.0) + e.delta
+    for (entity_id, prop_key), total in totals.items():
+        target = world.entities.get(entity_id)
+        if target is None or target.kind != KIND_CHARACTER:
+            continue
+        ref = world.prop_classes.cap_reference(target, prop_key)
+        if ref is not None and abs(total) > ref:
+            return (
+                f"the combined change to {target.name}'s {prop_key} in one step "
+                f"is {total:g}, past its ceiling ({ref:g}); a single step cannot "
+                "take more than a full bar — split it across turns or lower the "
+                "toll and let the referee decide how hard it lands"
+            )
+    return None

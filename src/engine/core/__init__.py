@@ -16,6 +16,7 @@ from engine.core.effects import (
 from engine.core.entity import SYSTEM_ACTOR, Entity, Tile
 from engine.core.events import Event, EventLog
 from engine.core.pathfind import astar
+from engine.core.prop_classes import PropClasses
 from engine.core.space import Exit, Landmark, Location, SpaceGraph
 from engine.core.world import ApplyError, WorldState
 
@@ -35,6 +36,7 @@ __all__ = [
     "Location",
     "ModifyNum",
     "MoveTo",
+    "PropClasses",
     "Scheduler",
     "SetProp",
     "SpaceGraph",

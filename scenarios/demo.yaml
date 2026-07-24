@@ -52,6 +52,7 @@ entities:
     props:
       hunger: 55
       hp: 30
+      hp_max: 30
 
   - id: hunter
     kind: character
@@ -62,6 +63,7 @@ entities:
     props:
       hunger: 40
       hp: 20
+      hp_max: 20
     mind:
       long_term:
         - I have hunted this forest my whole life and know every trail and every danger.

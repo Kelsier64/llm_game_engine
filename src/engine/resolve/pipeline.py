@@ -30,7 +30,6 @@ from engine.llm.schemas import (
     Proposal,
 )
 from engine.resolve.expand import expand_effects
-from engine.resolve.guards import RESTRAINT_KEYS as _RESTRAINT_KEYS
 from engine.resolve.view import render_actor_view, render_recent_events
 
 
@@ -75,14 +74,30 @@ def build_agents(
     )
 
 
-def _is_hostile(effect: Effect, defenders: set[str]) -> bool:
+# The contest referee names a graded tier; the engine owns the number. Keeping
+# the tier→multiplier map here (not in the prompt or the proposal) is what takes
+# magnitude out of the attacker's wording — the referee decides how hard a blow
+# lands, and this table decides what that means numerically.
+_CONTEST_MULTIPLIER: dict[str, float] = {
+    "avoided": 0.0,
+    "grazed": 0.5,
+    "solid": 1.0,
+}
+# Tiers on which a restraint attempt actually takes hold; on the others the
+# hold slips and its set_prop is dropped.
+_RESTRAINT_HOLDS: frozenset[str] = frozenset({"solid"})
+
+
+def _is_hostile(
+    effect: Effect, defenders: set[str], restraint_keys: frozenset[str]
+) -> bool:
     """A mechanical toll on a defender: harm, or a restraint taking hold."""
     if effect.type == "modify_num":
         return effect.entity_id in defenders and effect.delta < 0
     if effect.type == "set_prop":
         return (
             effect.entity_id in defenders
-            and effect.key in _RESTRAINT_KEYS
+            and effect.key in restraint_keys
             and bool(effect.value)
         )
     return False
@@ -95,6 +110,7 @@ def _contested_defenders(
     restrain. They get a referee ruling; corpses, the already-bound and the
     absent don't (an attack on a helpless target simply lands)."""
     actor = world.get(actor_id)
+    restraint_keys = world.prop_classes.restraint
     targeted: set[str] = set()
     for e in effects:
         if e.type == "modify_num" and e.delta < 0 and e.entity_id != actor_id:
@@ -102,7 +118,7 @@ def _contested_defenders(
         elif (
             e.type == "set_prop"
             and e.entity_id != actor_id
-            and e.key in _RESTRAINT_KEYS
+            and e.key in restraint_keys
             and bool(e.value)
         ):
             targeted.add(e.entity_id)
@@ -112,7 +128,7 @@ def _contested_defenders(
         if target is None or target.kind != KIND_CHARACTER:
             continue
         if target.props.get("dead") or any(
-            target.props.get(k) for k in _RESTRAINT_KEYS
+            target.props.get(k) for k in restraint_keys
         ):
             continue
         if target.location_id != actor.location_id:
@@ -355,19 +371,22 @@ class ResolvePipeline:
     ) -> tuple[list[Effect], str]:
         """Referee a contested act (attack, grab, restraint attempt).
 
-        A reflex-level ruling on whether the act connects: "lands" keeps the
-        proposed effects, "partial" halves numeric harm (restraints fail),
-        "avoided" strips the mechanical toll — the attempt itself still
-        commits as an event either way, and the referee's note replaces the
-        step note so the log always states the true outcome. The defender's
-        considered response stays on their own (reactively woken) turn.
+        A reflex-level ruling on how hard the act connects. The referee names a
+        graded tier; the engine — not the referee, not the proposer — turns it
+        into a numeric multiplier (`_CONTEST_MULTIPLIER`) on the proposed toll:
+        "solid" keeps it, "grazed" halves it, "avoided" strips it. A restraint
+        only holds on a tier in `_RESTRAINT_HOLDS`. The attempt commits as an
+        event either way, and the referee's note replaces the step note so the
+        log always states the true outcome. The defender's considered response
+        stays on their own (reactively woken) turn.
         """
         actor = world.get(actor_id)
+        restraint_keys = world.prop_classes.restraint
         acts = [e.description for e in effects if isinstance(e, Custom)] or [note]
         toll = "\n".join(
             f"- {e.model_dump_json()}"
             for e in effects
-            if _is_hostile(e, defenders)
+            if _is_hostile(e, defenders, restraint_keys)
         )
         prompt = (
             f"[World context]\n{render_actor_view(world, actor_id)}\n\n"
@@ -378,15 +397,22 @@ class ResolvePipeline:
             + "\n".join(_describe_defender(world.get(d)) for d in sorted(defenders))
         )
         verdict = (await self.agents.contest.run(prompt)).output
-        if verdict.outcome != "lands":
-            kept: list[Effect] = []
-            for e in effects:
-                if not _is_hostile(e, defenders):
+        multiplier = _CONTEST_MULTIPLIER.get(verdict.outcome, 1.0)
+        restraint_holds = verdict.outcome in _RESTRAINT_HOLDS
+        kept: list[Effect] = []
+        for e in effects:
+            if not _is_hostile(e, defenders, restraint_keys):
+                kept.append(e)
+            elif e.type == "modify_num":
+                if multiplier >= 1.0:
                     kept.append(e)
-                elif verdict.outcome == "partial" and e.type == "modify_num":
-                    kept.append(e.model_copy(update={"delta": e.delta * 0.5}))
-                # "avoided" tolls — and failed restraints on "partial" — drop
-            effects = kept
+                elif multiplier > 0.0:
+                    kept.append(e.model_copy(update={"delta": e.delta * multiplier}))
+                # multiplier == 0 → the toll is stripped
+            elif restraint_holds:  # a restraint set_prop that took hold
+                kept.append(e)
+            # else the hold failed and is dropped
+        effects = kept
         if verdict.note.strip():
             note = verdict.note.strip()
         return effects, note

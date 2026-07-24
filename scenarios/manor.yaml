@@ -42,6 +42,7 @@ entities:
     tile: [2, 3]
     props:
       hp: 30
+      hp_max: 30
 
   - id: butler
     kind: character
@@ -51,6 +52,7 @@ entities:
     tile: [5, 3]
     props:
       hp: 30
+      hp_max: 30
     mind:
       long_term:
         - I have served this family for forty years; the master's secrets stay sealed with me.

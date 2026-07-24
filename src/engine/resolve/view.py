@@ -6,8 +6,17 @@ references so effects can target them, but reasoning happens over names.
 
 from __future__ import annotations
 
-from engine.core.entity import KIND_CHARACTER
+from engine.core.entity import KIND_CHARACTER, PropValue
 from engine.core.world import WorldState
+
+
+def fmt_prop_value(value: PropValue) -> str:
+    """Display a prop value. Numeric props are stored as float (modify_num /
+    transfer_num arithmetic), but a whole number should read as `coins=14`,
+    not `coins=14.0` — both to the player and in the snapshot fed to the LLM."""
+    if isinstance(value, float) and not isinstance(value, bool) and value.is_integer():
+        return str(int(value))
+    return str(value)
 
 
 def render_actor_view(world: WorldState, actor_id: str) -> str:
@@ -16,9 +25,12 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
         return f"You are {actor.name} (id: {actor.id}), currently nowhere."
 
     loc = world.space.location(actor.location_id)
+    self_pron = actor.props.get("pronouns")
     lines: list[str] = [
         f"Game time: {world.clock.now:%Y-%m-%d %H:%M}",
-        f"You are {actor.name} (id: {actor.id}). {actor.description}".rstrip(),
+        f"You are {actor.name} (id: {actor.id}"
+        + (f", {self_pron}" if isinstance(self_pron, str) else "")
+        + f"). {actor.description}".rstrip(),
         f"Location: {loc.name} (id: {loc.id}) — {loc.description} "
         f"You are standing at {actor.tile}.",
     ]
@@ -50,6 +62,9 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
                 flags.append("locked")
             if e.props.get("immobilized") or e.props.get("bound"):
                 flags.append("bound")
+            pron = e.props.get("pronouns")
+            if isinstance(pron, str):
+                flags.append(pron)
             flag = (", " + ", ".join(flags)) if flags else ""
             lines.append(f"- {e.name} (id: {e.id}, {e.kind}{flag}) at {e.tile}{desc}")
             # You can see into an open furniture container (drawer, chest); a
@@ -70,7 +85,8 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
 
     if actor.props:
         props = ", ".join(
-            f"{k}={v}" + (f" ({actor.prop_meta[k]})" if k in actor.prop_meta else "")
+            f"{k}={fmt_prop_value(v)}"
+            + (f" ({actor.prop_meta[k]})" if k in actor.prop_meta else "")
             for k, v in sorted(actor.props.items())
         )
         lines.append(f"Your status: {props}")

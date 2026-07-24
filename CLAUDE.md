@@ -32,7 +32,7 @@ uv run python -m engine.io.cli scenarios/demo.yaml   # play (needs Azure creds i
 
 ## Subagents (division of labor)
 
-Three subagents in `.claude/agents/`; launch via the Agent tool with the
+Two subagents in `.claude/agents/`; launch via the Agent tool with the
 matching `subagent_type`. None of them modifies engine code — fixes always
 land in the main thread.
 
@@ -40,7 +40,7 @@ land in the main thread.
   play styles (explorer, thief, chaos agent...) against the live model and
   returns rubric scores, ranked experience improvements, and a symptom
   list for handoff — no root-causing. Use for "try playing it / how does
-  it feel", especially on a fresh scenario-designer output.
+  it feel", especially on a freshly generated scenario.
 - **playtester** — QA and diagnosis. Runs fixed intent sequences against
   the live model, captures transcripts, and root-causes anomalies to
   file:line. Use for "verify this feature / regression-test this fix /
@@ -48,9 +48,11 @@ land in the main thread.
   bug watch-list, and the accepted-by-design list (don't re-litigate
   those).
 
+New scenarios/characters are produced by the generator, not a subagent:
+`uv run python -m engine.io.generate "<brief>"` (see `src/engine/gen/`).
 Prefer subagents over inline playtesting to keep the main context small;
 playtest inline only when iterating tightly on a fix you just made. Typical
-chain for new content: scenario-designer → player → fix in main thread →
+chain for new content: `engine.io.generate` → player → fix in main thread →
 playtester to regression-test.
 
 ## Core invariants (read before changing anything)
@@ -115,15 +117,20 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   (`advance_clock=False`); they live "inside" the time the player's actions
   consume.
 - **Reactive wake-ups**: `_wake_listeners()` in `_publish()` pulls relevant
-  characters' next turns forward to now. Three trigger classes: targeted
-  speech (wakes the target), **witnessing a salient event** (co-located
-  characters see a theft transfer / attack custom / wounding modify_num —
-  bystanders look up), and **cross-location departure** (wakes those left
-  behind to decide about pursuit). Within-room movement and silent set_prop
-  are not salient and never rouse the room. Without this layer, NPC idle
-  timers made them ignore greetings and thefts (both real bugs).
-- The `catch_up_npcs(max_turns=8)` cap stops two NPCs reactively waking each
-  other into an endless conversation.
+  characters' next turns forward to now. Trigger classes: targeted speech
+  (wakes the target), **witnessing a salient event** (co-located characters
+  see a theft transfer / attack custom / wounding modify_num / a **character
+  arriving via create_entity** — bystanders look up), and **cross-location
+  departure** (wakes those left behind to decide about pursuit). Within-room
+  movement and silent set_prop are not salient and never rouse the room.
+  Without this layer, NPC idle timers made them ignore greetings, thefts, and
+  newcomers (all real bugs).
+- Two caps in `catch_up_npcs` keep reactive wakes from drowning the player
+  (NPC turns don't advance the clock, so co-located NPCs re-arm each other in
+  one frozen instant): `max_turns=8` is the global backstop; `max_turns_per_npc=1`
+  holds each NPC to one turn per catch-up (the posse still forms — different
+  NPCs each react — but nobody thanks you for the same drink four times). A
+  capped NPC's extra wake is deferred a minute to the next catch-up.
 - NPCs away from the player's location run in schedule mode (no LLM call)
   and catch up in one shot on re-encounter — that's the cost valve.
   Exception: a *player-caused* reactive wake-up (`_reactive_wakes`) takes a
@@ -178,7 +185,23 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   (atomic debit+credit; overdraw rejected; never move a whole purse). A
   bare positive `modify_num` on a currency prop is rejected by a guard —
   conservation is structural since Phase 10. Consumables get `destroy`
-  when used up (prompt convention).
+  when used up (prompt convention). Numeric props live as floats; the view
+  renders whole values without the `.0` (`fmt_prop_value`).
+- Which prop keys count as currency / terminal / restraint / capped is
+  `world.prop_classes` (`core/prop_classes.py`, Phase 12), not module
+  constants: engine defaults + additive per-scenario `prop_classes:` YAML
+  (LLM can't loosen it). It's config passed to genesis/replay (like `space`),
+  never in `snapshot()`. Combat magnitude is engine-owned, not attacker-worded:
+  a hostile `modify_num` on a capped prop (`hp`) can't exceed the target's
+  `hp_max` (or current value if unset) — per-effect *and* summed per step
+  (`hostile_magnitude_is_capped` + `magnitude_batch_problem`). The contest
+  referee picks a tier (`avoided/grazed/solid`); `_CONTEST_MULTIPLIER` turns it
+  into the delta multiplier. Give scenario characters `hp` **and** `hp_max`.
+- `Transfer` guards against re-delivering an item to a holder who already has
+  it (the "phantom mug" — fiction moving while state stays), and a single
+  commit can't `Transfer` the same item twice or `CreateEntity` the same id
+  twice (both silently overwrote before). A fresh serving = a new
+  `create_entity`, not another transfer of the one mug.
 - Novel props ("wet", "cursed") should carry `SetProp.description` — stored
   in `Entity.prop_meta`, rendered in views, and read by the reviewers — so
   emergent state keeps its meaning after the creating event scrolls away.
@@ -186,3 +209,10 @@ equivalents: `/props <id>`, `/set <id> <key> <value>`.
   trade), `manor.yaml` (container exploration + unlocking), `dockyard.yaml`
   (night smuggling: locked strongbox + key, bribe money, stealth/witness
   dynamics). Playtest history and fix log: `docs/playtest_report.md`.
+- Generate new content instead of hand-writing YAML: `src/engine/gen/` holds
+  a scenario/character generator (LLM proposes, offline validator adjudicates
+  — same split as the action pipeline). CLI:
+  `uv run python -m engine.io.generate "<brief>"` → `scenarios/<name>.yaml`.
+  In-game `/spawn <brief>` generates a character and drops it into the
+  player's location at runtime. Characters carry a `pronouns` prop so the
+  game refers to them consistently.

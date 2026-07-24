@@ -113,6 +113,11 @@ class GameEngine:
                 touched = getattr(effect, "entity_id", None)
                 if touched is not None:
                     listeners.add(touched)
+            elif effect.type == "create_entity":
+                # someone (or something) appearing in the room is as salient as
+                # a shove: the people already there look up. Genesis is exempt
+                # because it carries no location_id (the guard below).
+                witnessed = True
         if witnessed and event.location_id is not None:
             listeners.update(
                 e.id
@@ -269,7 +274,9 @@ class GameEngine:
             return False
         return npc.location_id != player.location_id
 
-    async def catch_up_npcs(self, max_turns: int = 8) -> None:
+    async def catch_up_npcs(
+        self, max_turns: int = 8, max_turns_per_npc: int = 1
+    ) -> None:
         """Run every wake-up due at or before the current game time.
 
         NPC actions happen "inside" the time the player's actions consumed,
@@ -277,12 +284,20 @@ class GameEngine:
         in schedule mode: no LLM call, they just note the passage of time —
         that's the cost valve that lets a big world stay affordable.
 
-        `max_turns` caps LLM turns per catch-up: reactive wake-ups let NPCs
-        answer each other within the same instant, and without a cap a lively
-        conversation would never yield control (or budget) back to the player.
+        Two caps keep reactive wake-ups from drowning the player, since NPC
+        turns don't advance the clock and co-located NPCs re-arm each other
+        within the same frozen instant:
+        - `max_turns` caps total LLM turns per catch-up (global backstop).
+        - `max_turns_per_npc` caps how many turns any single NPC takes per
+          catch-up. At 1, each present character reacts once to a given player
+          action (the posse still forms — different NPCs each act), but nobody
+          thanks you for the same drink four times in zero game-time. A capped
+          NPC's pending wake is deferred a minute so it acts first thing on the
+          next catch-up instead of piling on now.
         Leftover due wake-ups simply run on the next catch-up.
         """
         turns = 0
+        per_npc: dict[str, int] = {}
         while True:
             head = self.scheduler.pop_next()
             if head is None:
@@ -318,7 +333,15 @@ class GameEngine:
                     self.world.clock.now + timedelta(minutes=60), key
                 )
                 continue
+            if per_npc.get(key, 0) >= max_turns_per_npc:
+                # already reacted this cycle — defer the extra wake so it lands
+                # on the next catch-up rather than flooding this frozen instant.
+                self.scheduler.schedule(
+                    self.world.clock.now + timedelta(minutes=1), key
+                )
+                continue
             minutes = await mind.take_turn(self)
+            per_npc[key] = per_npc.get(key, 0) + 1
             self.scheduler.schedule(
                 self.world.clock.now + timedelta(minutes=minutes), key
             )
