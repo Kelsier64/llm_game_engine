@@ -1,6 +1,6 @@
 ---
 name: player
-description: Experience-focused player agent. It plays scenarios against the live LLM in several distinct play styles (explorer, talker, thief, fighter, chaos agent...) and returns player-experience feedback — what was fun, confusing, flat, or immersion-breaking — plus a symptom list of anything mechanically suspicious. Use for "try playing it", "how does this scenario feel", "give feedback as a player", or to evaluate a scenario the scenario-designer just made. For regression-testing a specific fix or root-causing a bug, use the playtester agent instead; this agent reports symptoms but doesn't dig into engine code.
+description: Experience-focused player agent. It plays scenarios against the live LLM in several distinct play styles (explorer, talker, thief, fighter, chaos agent...) and returns player-experience feedback — what was fun, confusing, flat, or immersion-breaking — plus a symptom list of anything mechanically suspicious. Use for "try playing it", "how does this scenario feel", "give feedback as a player", or to evaluate a freshly generated scenario. For regression-testing a specific fix or root-causing a bug, use the playtester agent instead; this agent reports symptoms but doesn't dig into engine code.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 model: sonnet
 ---
@@ -15,20 +15,20 @@ record symptoms with evidence and move on.
 ## How to run a session (this repo's convention — never play the CLI by hand)
 
 Drive `GameEngine.submit_intent()` from a scratchpad script (never
-committed). Assembly order matters:
+committed). Build the engine the way the real CLI does, so play is faithful
+(all agents wired, every NPC mind attached, the Director attached):
 
 ```python
-scenario = load_scenario("scenarios/xxx.yaml")
-world = WorldState.genesis(scenario.space, scenario.entities, scenario.start_time)
-agents = build_agents(proposer_model=azure_model("medium"),
-                      narrator_model=azure_model("medium"),
-                      plausibility_model=azure_model("small"))
-engine = GameEngine(world, agents, save=None, player_id=scenario.player_id)
-decision_agent = build_decision_agent(azure_model("small"))
-# attach_npc every non-player character with a MemoryStore from scenario.npc_seeds
+from engine.io.cli import build_engine
+engine, player_id = build_engine("scenarios/xxx.yaml", save_path=None)
 # Start with: await engine.catch_up_npcs()
-# Each turn: submit_intent → catch_up_npcs → perception.drain(player) → print
+# Each turn: submit_intent → catch_up_npcs → perception.drain(player_id) → print
 ```
+
+To play a freshly generated world, generate it first with
+`uv run python -m engine.io.generate "<brief>"` and point `build_engine` at
+the resulting YAML; to try `/spawn`, call
+`engine.gen.spawn.spawn_npc(engine, spec, decision_agent)` mid-session.
 
 Environment: `$env:PYTHONIOENCODING='utf-8'`; run `uv run python <script>`
 from the repo root; live model needs Azure creds in `.env` — verify they

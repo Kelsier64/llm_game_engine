@@ -31,7 +31,7 @@
 | 維度 | 意義 | 現況 |
 |---|---|---|
 | **動詞自由** | 任何行動都能用自由文字表達,不受動作清單限制 | ✅ 已達成——效果代數 + custom 逃生口的設計成立 |
-| **後果自由** | 行動的成敗與代價由世界規則裁決,而非行動者自我宣告 | 🟡 敵意步驟已有 contest referee(Phase 9 commit);缺量級裁決、偷竊/社交對抗、擲骰;純效果步驟仍無審查 |
+| **後果自由** | 行動的成敗與代價由世界規則裁決,而非行動者自我宣告 | 🟡 敵意步驟有 contest referee(Ph9)+ 檔位量級 + 量級守衛(Ph12,引擎持有倍率、單擊不逾滿值);缺偷竊/社交對抗、擲骰、base 取自武器資料 |
 | **結構自由** | 世界本身可以被改變:炸牆、開路、燒橋、挖地道 | ❌ 空間不可變,且 `space` 在日誌之外 |
 | **資訊自由** | 藏匿、欺騙、偽裝、謠言是真的玩法,不是 LLM 好心配合 | ❌ 視角全知,無信念/視線模型 |
 
@@ -248,8 +248,8 @@ set_exit:    location_id, name, (to/position/arrival) | remove   # 開門、封�
 `Phase 8`、`Phase 9` 撞號,本版順移為 Phase 10-15。)
 
 延續現有 commit convention(one commit per phase,`Phase N: <summary>`)。
-每階段末以 subagent 鏈驗收:scenario-designer(如需新場景)→ player
-(體驗)→ 主線修復 → playtester(回歸)。
+每階段末以生成器 + subagent 鏈驗收:`engine.io.generate`(如需新場景)
+→ player(體驗)→ 主線修復 → playtester(回歸)。
 
 ---
 
@@ -306,7 +306,7 @@ set_exit:    location_id, name, (to/position/arrival) | remove   # 開門、封�
 **不變量影響**:第 2 條(replay 等價)定義擴大——`snapshot` 含 space。
 **測試**:炸牆後 A* 走新路徑;replay 後地形一致;fork 內地形變更不
 污染真實世界。
-**驗收**:scenario-designer 出一張以地形改變為核心的場景(如坑道
+**驗收**:用 `engine.io.generate` 產一張以地形改變為核心的場景(如坑道
 坍塌/破牆逃獄),player + playtester 過一輪。
 
 ---
@@ -318,28 +318,45 @@ set_exit:    location_id, name, (to/position/arrival) | remove   # 開門、封�
 實作——avoided 仍 commit 為嘗試事件、裁決 note 取代步驟 note;本
 phase 沿用,不需新做。)
 
-1. **量級裁決**:referee 的 verdict 增加對 toll 的修訂權(縮減 delta、
-   對 max-hp 設比例上限)——lands 不再等於提案 delta 原樣落地,堵住
-   「-999 必殺」(playtest 實測漏洞)。
+1. **量級裁決(✅ 已落地)**:分兩層堵住「-999 必殺」(playtest 實測
+   漏洞)。(a)**PropClasses 地基**(`core/prop_classes.py`):把 prop
+   語意(貨幣/終局/束縛/**受限量級**)收攏成不可變世界設定,由引擎
+   預設加場景加性擴充,守衛改讀 `world.prop_classes`,LLM 不可鬆綁;
+   順手修掉「生成內容用 `gems` 當貨幣繞過守恆」——常見通貨已列入預設,
+   自訂通貨經 `prop_classes` 宣告。(b)**量級守衛**
+   (`guards.py:hostile_magnitude_is_capped`):對他人受限量級 prop 的
+   單次負向 `modify_num` 若超過滿值(`hp_max`,無則當前值)即拒絕,在
+   裁判之前執行,對無助/活體目標一體適用。(c)**檔位系統**:
+   `ContestVerdict` 由 `lands/partial/avoided` 改為 `avoided/grazed/
+   solid` 分級,倍率表(`_CONTEST_MULTIPLIER`)由**引擎**持有——裁判
+   選檔位、引擎算數字,量級不再由攻擊方措辭決定。
+   **仍缺(下一增量)**:落地基準值仍取自提案 delta;理想終點是
+   base 取自武器 `damage` 等世界資料 × 檔位 × 擲骰,讓玩家措辭對機制
+   影響歸零。擲骰尚未加入(避免這階段就引入 RNG 種子/重放複雜度),
+   `critical` 放大檔位亦留待。
 2. **觸發面擴大**(接 Phase 10 的 registry):(a)終局 prop(`dead`
    等)與針對他人的 `set_prop` / `destroy` 一律進裁決;(b)偷竊:
    拿活人持有物從 expand 的一律擋掉(`expand.py:144-154`)改為送對抗
    ——扒竊/潛行玩法的機制基礎;(c)社交提案:貨幣轉移指向他人時,
    對方的接受/拒絕須經裁決或其 reactive 回合確認——修 playtest 發現
    的「賄賂被拒、錢照轉」敘事/帳目分裂。
+   *(本增量尚未做,留待 Ph12 續作。)*
 3. **屬性與擲骰**:場景 YAML 種入 `strength` / `stealth` 等 props;
    referee prompt 附雙方相關 props + 一次擲骰(引擎產生,放進
    prompt);`CONTEST_INSTRUCTIONS` 去掉「普通防禦者通常中招」的固定
-   偏置,改由屬性與骰值驅動。
+   偏置,改由屬性與骰值驅動。*(未做。)*
 4. **重放安全**:隨機性活在裁決層,日誌只記修訂後的 effects——重放
    確定性天然保持(§2 第 2 點),不需要在事件裡存種子。
 
-**不變量影響**:無(裁決在 commit 之前)。
-**測試**:仲裁 agent 用 `TestModel` 固定輸出;管線測試覆蓋量級修訂與
-「合法但失敗」路徑。
-**驗收**:playtester 以 fighter/thief 風格壓測 tavern 與 dockyard;
-確認「說服 LLM」不再穩贏、必殺措辭不再放大 delta、拒絕的交易不再
-轉帳。
+**不變量影響**:無(全部在驗證/裁決層,commit 之前;PropClasses 是
+不進 snapshot 的世界設定,replay 等值性不受影響)。
+**測試(已落地部分)**:`test_prop_classes.py`(PropClasses 單元);
+`test_pipeline.py` 補量級守衛(-999 拒/合理 toll 過/`hp_max` 參照/
+無助目標一體適用)、檔位三路(solid/grazed/avoided)、場景宣告通貨不可
+生錢;`test_gen_validate.py` 補 `prop_classes` 往返與形狀檢查。
+**驗收(待續作後)**:playtester 以 fighter/thief 風格壓測 tavern 與
+dockyard;確認「說服 LLM」不再穩贏、必殺措辭不再放大 delta、拒絕的
+交易不再轉帳。
 
 ---
 
@@ -436,8 +453,10 @@ phase 沿用,不需新做。)
 - (P11)10. space 是日誌的投影:一切地形變更都是事件;`snapshot()`
   含 space;fork 不共享可變 space。
 - (P12)11. 對抗結果(含成敗**與量級**)由裁決層決定;「合法但失敗」
-  commit 為失敗事件,不是 rejection——後半句已由 Phase 9 commit 生效,
-  前半句的量級部分待 P12。
+  commit 為失敗事件,不是 rejection——後半句由 Phase 9 commit 生效,
+  量級部分由 Ph12 生效(檔位 × 引擎倍率 + 量級守衛;prop 語意由不可變
+  的 `PropClasses` 世界設定裁定,LLM 不可鬆綁)。base 取自武器資料 +
+  擲骰仍為續作。
 - (P13)12. 一切 LLM 感知經 `render_actor_view` 的可見性過濾;不得
   旁路洩漏 concealed 實體。
 - (P15)13. 長動作的開始/完成/中斷各為獨立事件,replay 須完整重現。

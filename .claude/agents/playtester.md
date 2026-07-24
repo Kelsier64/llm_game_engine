@@ -17,7 +17,8 @@ report the main thread can act on.
   the event log is the only canon.
 - Players and NPCs share the `submit_intent()` pipeline; NPC reactions are
   emergent, never scripted.
-- Guards live in the validation layer (`resolve/expand.py`); rejected
+- Guards live in the guard registry (`resolve/guards.py`, one rule per
+  function); movement/path expansion lives in `resolve/expand.py`. Rejected
   proposals loop back to the model with English reasons.
 - Reactive wake-ups: targeted speech, witnessing salient events
   (theft/attack/wounding), and cross-location departures pull co-located
@@ -29,23 +30,24 @@ report the main thread can act on.
 
 1. **Script-driven**: write a driver that feeds a fixed intent sequence to
    `GameEngine.submit_intent()`. Temporary scripts always go in your
-   scratchpad directory, **never committed**. Skeleton:
+   scratchpad directory, **never committed**. Build the engine exactly as the
+   real CLI does — `build_engine` wires the proposer/narrator/plausibility/
+   contest agents, attaches every NPC mind from the scenario seeds, and
+   attaches the Director. Hand-assembling drifts from real play (missing the
+   Director or the contest agent); prefer:
 
    ```python
-   # Assembly order matters (skip a step and behavior isn't realistic):
-   scenario = load_scenario("scenarios/xxx.yaml")
-   world = WorldState.genesis(scenario.space, scenario.entities, scenario.start_time)
-   agents = build_agents(proposer_model=azure_model("medium"),
-                         narrator_model=azure_model("medium"),
-                         plausibility_model=azure_model("small"))
-   engine = GameEngine(world, agents, save=None, player_id=scenario.player_id)
-   decision_agent = build_decision_agent(azure_model("small"))
-   # attach_npc every non-player character, building a MemoryStore from
-   # scenario.npc_seeds (un-seeded NPCs act unhinged).
+   from engine.io.cli import build_engine
+   engine, player_id = build_engine("scenarios/xxx.yaml", save_path=None)
    # Start with: await engine.catch_up_npcs().
    # After each intent: submit_intent → catch_up_npcs →
-   # perception.drain(player) and print what the player saw.
+   # perception.drain(player_id) and print what the player saw.
+   # The effect layer is truth: also dump world.log.events[seen:] per turn.
    ```
+
+   To stress the generator or `/spawn`, call
+   `engine.gen.generate.generate_scenario` / `generate_character` and
+   `engine.gen.spawn.spawn_npc` from the same script (see `src/engine/gen/`).
 
 2. **Record every step**: the player's intent, `result.ok` and narration,
    rejection reasons, every committed event that turn (actor, note, each
@@ -84,6 +86,12 @@ report the main thread can act on.
   engine (they must degrade into retryable rejections)
 - Standing inside another character's tile; A* failing around blocked
   landmarks
+- Regressions of fixed classes: a newcomer/`create_entity` not rousing the
+  room; a re-served "fresh" drink transferring the same mug instead of a new
+  one; one player action triggering a flood of near-duplicate NPC lines in
+  zero game-time (per-NPC turn cap should hold each to one); numeric props
+  shown as `14.0`; a tab/IOU narrated with no `debt` prop; a character's
+  pronouns flipping mid-scene
 
 ## Accepted-by-design behaviors (do not report as defects)
 
