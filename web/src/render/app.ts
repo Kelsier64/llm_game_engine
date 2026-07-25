@@ -1,16 +1,16 @@
-// Owns the PixiJS Application and repaints the scene on new snapshots or on
-// canvas resize. The renderer tracks the mount element (`resizeTo`), so the
-// grid always refits when the window changes.
+// Owns the PixiJS Application and hands the server message stream to the
+// animation director (which drives the Board). The renderer tracks the mount
+// element, so the grid refits on resize.
 
 import { Application } from "pixi.js";
-import type { SceneSnapshot } from "../net/protocol";
-import { fitCamera } from "./camera";
-import { SceneRenderer } from "./scene";
+import { AnimationDirector } from "../anim/director";
+import type { ServerMessage } from "../net/protocol";
+import { Board } from "./scene";
 
 export class GameApp {
   readonly app = new Application();
-  private readonly scene = new SceneRenderer();
-  private last: SceneSnapshot | null = null;
+  private readonly board = new Board();
+  private readonly director = new AnimationDirector(this.board);
 
   async init(mount: HTMLElement): Promise<void> {
     await this.app.init({
@@ -21,19 +21,21 @@ export class GameApp {
       autoDensity: true,
     });
     mount.appendChild(this.app.canvas);
-    this.app.stage.addChild(this.scene.root);
-    this.app.renderer.on("resize", () => this.repaint());
+    this.app.stage.addChild(this.board.root);
+    this.board.ticker = this.app.ticker;
+    this.board.setViewport(this.app.screen.width, this.app.screen.height);
+    this.app.renderer.on("resize", () =>
+      this.board.setViewport(this.app.screen.width, this.app.screen.height),
+    );
   }
 
-  render(snapshot: SceneSnapshot): void {
-    this.last = snapshot;
-    this.repaint();
+  handle(message: ServerMessage): void {
+    this.director.handle(message);
   }
 
-  private repaint(): void {
-    if (!this.last) return;
-    const { width, height } = this.app.screen;
-    const cam = fitCamera(this.last.location.width, this.last.location.height, width, height);
-    this.scene.render(this.last, cam);
+  // Tear down the WebGL context + ticker when leaving a game, so repeated
+  // menu round-trips don't leak contexts (browsers cap ~16).
+  destroy(): void {
+    this.app.destroy(true, { children: true });
   }
 }

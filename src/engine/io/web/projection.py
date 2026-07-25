@@ -148,7 +148,18 @@ def event_visible(world: WorldState, player_id: str, event: Event) -> bool:
     player = world.entities.get(player_id)
     if player is None:
         return False
-    return event.location_id == player.location_id
+    if event.location_id == player.location_id:
+        return True
+    # A cross-location move commits with location_id = destination (the walker's
+    # final room). But someone leaving the player's room walks out *through* it,
+    # so the player should see them go — deem the event visible if any of its
+    # move steps starts in the player's location. This matches the departure
+    # salience already encoded in api._wake_listeners (which keys off the source
+    # room), and lets the renderer animate the walk-out instead of a pop.
+    return any(
+        eff.type == "move_to" and eff.location_id == player.location_id
+        for eff in event.effects
+    )
 
 
 def _redact_effect(player_id: str, effect):

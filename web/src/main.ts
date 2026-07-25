@@ -113,8 +113,14 @@ async function gameView(sessionId: string): Promise<void> {
   root.appendChild(layout);
 
   const store = new Store();
+  const gameApp = new GameApp();
+  // Every message feeds both the UI store (log/suggestions/status) and the
+  // board (event animation + authoritative snapshots).
   const conn = new GameConnection(sessionId, {
-    onMessage: (m) => store.handle(m),
+    onMessage: (m) => {
+      store.handle(m);
+      gameApp.handle(m);
+    },
     onStatus: (st) => store.setStatus(st),
   });
 
@@ -139,17 +145,26 @@ async function gameView(sessionId: string): Promise<void> {
     createInventory(store),
   );
 
-  const gameApp = new GameApp();
-  await gameApp.init(board);
-
-  let lastScene = store.get().scene;
-  store.subscribe((s) => {
-    if (s.scene && s.scene !== lastScene) {
-      lastScene = s.scene;
-      gameApp.render(s.scene);
-    }
+  // Game-over veil over the board.
+  const overlay = document.createElement("div");
+  overlay.className = "game-over hidden";
+  const card = document.createElement("div");
+  card.className = "go-card";
+  const heading = document.createElement("h2");
+  heading.textContent = "The journey ends.";
+  const back = document.createElement("button");
+  back.textContent = "Back to menu";
+  back.addEventListener("click", () => {
+    conn.close();
+    gameApp.destroy();
+    void startScreen();
   });
+  card.append(heading, back);
+  overlay.appendChild(card);
+  board.appendChild(overlay);
+  store.subscribe((s) => overlay.classList.toggle("hidden", !s.over));
 
+  await gameApp.init(board);
   conn.connect();
 }
 

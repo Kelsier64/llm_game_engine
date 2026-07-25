@@ -222,3 +222,29 @@ button.ghost {
   color: var(--muted);
   font-style: italic;
 }
+
+/* ------------------------------------------------------- game-over veil */
+
+.game-over {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 7, 10, 0.72);
+  z-index: 10;
+}
+.game-over.hidden {
+  display: none;
+}
+.go-card {
+  text-align: center;
+  padding: 1.5rem 2rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.go-card h2 {
+  margin: 0 0 1rem;
+  font-weight: 500;
+}

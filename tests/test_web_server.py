@@ -32,6 +32,14 @@ _SPEAK = {
     "duration_minutes": 1,
 }
 
+_CROSS = {
+    "effects": [
+        {"type": "move_to", "entity_id": "hero", "location_id": "castle", "tile": [5, 5]}
+    ],
+    "summary_note": "The hero crosses into the castle.",
+    "duration_minutes": 10,
+}
+
 
 def _stub_manager(world, options, *, proposals=(PICKUP,), debug=False) -> SessionManager:
     def factory(scenario_path, save_path):
@@ -222,6 +230,18 @@ async def test_bad_message_reports_error(world: WorldState):
     session, queue = await _started(_stub_manager(world, []))
     await _dispatch(session, queue, '{"type":"nonsense"}', set())
     assert any('"code":"bad_message"' in m for m in _drain(queue))
+
+
+async def test_cross_location_move_emits_midturn_snapshot(world: WorldState):
+    # When the player changes location during a turn, on_event pushes a fresh
+    # snapshot immediately (so the client can rebuild the new room mid-turn),
+    # in addition to the end-of-turn snapshot.
+    session, queue = await _started(_stub_manager(world, [], proposals=(_CROSS,)))
+    await session.run_turn("go to the castle")
+    frames = _drain(queue)
+    snapshots = [m for m in frames if '"type":"snapshot"' in m]
+    assert len(snapshots) >= 2
+    assert session.engine.world.get("hero").location_id == "castle"
 
 
 async def test_on_event_swallows_subscriber_errors(world: WorldState):

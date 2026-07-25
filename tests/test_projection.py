@@ -244,6 +244,34 @@ def test_event_redaction_keeps_movement_and_hides_other_locations(space, start_t
     assert project_event(world, "hero", elsewhere) is None
 
 
+def test_event_visible_to_departure_source_room(space, start_time):
+    world = _two_char_world(space, start_time)  # hero + guard both in forest
+    # Guard walks forest → castle; the event is scoped to the destination
+    # (castle), but a source-room step keeps it visible to the hero left behind,
+    # so the walk-out animates instead of the guard popping away.
+    depart = _event(
+        start_time,
+        [
+            MoveTo(entity_id="guard", location_id="forest", tile=(9, 5)),
+            MoveTo(entity_id="guard", location_id="castle", tile=(0, 5)),
+        ],
+        location="castle",
+    )
+    proj = project_event(world, "hero", depart)
+    assert proj is not None
+    assert [e.type for e in proj.effects] == ["move_to", "move_to"]
+
+
+def test_event_hidden_when_move_is_wholly_elsewhere(space, start_time):
+    world = _two_char_world(space, start_time)
+    away = _event(
+        start_time,
+        [MoveTo(entity_id="guard", location_id="castle", tile=(3, 3))],
+        location="castle",
+    )
+    assert project_event(world, "hero", away) is None
+
+
 def test_event_redaction_scrubs_created_entity_private_props(space, start_time):
     world = _two_char_world(space, start_time)
     thug = Entity(
