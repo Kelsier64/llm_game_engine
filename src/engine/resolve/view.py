@@ -6,8 +6,14 @@ references so effects can target them, but reasoning happens over names.
 
 from __future__ import annotations
 
-from engine.core.entity import KIND_CHARACTER, PropValue
+from engine.core.entity import PropValue
+from engine.core.prop_classes import PRONOUNS_KEY
 from engine.core.world import WorldState
+from engine.resolve.visibility import (
+    status_flags,
+    visible_contents,
+    visible_entities,
+)
 
 
 def fmt_prop_value(value: PropValue) -> str:
@@ -25,7 +31,7 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
         return f"You are {actor.name} (id: {actor.id}), currently nowhere."
 
     loc = world.space.location(actor.location_id)
-    self_pron = actor.props.get("pronouns")
+    self_pron = actor.props.get(PRONOUNS_KEY)
     lines: list[str] = [
         f"Game time: {world.clock.now:%Y-%m-%d %H:%M}",
         f"You are {actor.name} (id: {actor.id}"
@@ -50,30 +56,20 @@ def render_actor_view(world: WorldState, actor_id: str) -> str:
                 f" (location id: {ex.to_location}, arrival tile {ex.arrival})"
             )
 
-    others = [e for e in world.entities_at(loc.id) if e.id != actor_id]
+    # Which entities are listed, which of their props show, and whether their
+    # contents are revealed are all `resolve/visibility.py`'s call — the same
+    # rules the structured scene projection renders for the 2D client.
+    others = visible_entities(world, actor_id)
     if others:
         lines.append("Entities you can see:")
         for e in others:
             desc = f", {e.description}" if e.description else ""
-            flags = []
-            if e.props.get("dead"):
-                flags.append("dead")
-            if e.props.get("locked"):
-                flags.append("locked")
-            if e.props.get("immobilized") or e.props.get("bound"):
-                flags.append("bound")
-            pron = e.props.get("pronouns")
-            if isinstance(pron, str):
-                flags.append(pron)
+            flags = status_flags(world, e)
             flag = (", " + ", ".join(flags)) if flags else ""
             lines.append(f"- {e.name} (id: {e.id}, {e.kind}{flag}) at {e.tile}{desc}")
-            # You can see into an open furniture container (drawer, chest); a
-            # locked one hides its contents. A *character's* held items stay
-            # private — you don't see into someone's pockets by looking at them.
-            if e.kind != KIND_CHARACTER and not e.props.get("locked"):
-                for c in world.contents(e.id):
-                    cdesc = f", {c.description}" if c.description else ""
-                    lines.append(f"    · contains {c.name} (id: {c.id}){cdesc}")
+            for c in visible_contents(world, e):
+                cdesc = f", {c.description}" if c.description else ""
+                lines.append(f"    · contains {c.name} (id: {c.id}){cdesc}")
 
     held = world.contents(actor_id)
     if held:

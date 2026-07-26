@@ -2,15 +2,10 @@
 
 `render_actor_view` serializes what the player may know as *text* for the LLM;
 this serializes the same knowledge as *structured data* for the 2D renderer.
-The two must agree on visibility, so the rules here deliberately mirror
-view.py:53-84:
-
-- Other characters' held items stay private; you don't see into pockets.
-- A locked container hides its contents; an open, non-character container
-  reveals them one level deep.
-- Non-player entities expose only a small prop whitelist (status flags,
-  pronouns, an optional sprite hint) — never the full prop dict, so hidden
-  scenario state (coins, quest flags) and NPC hp never reach the wire.
+The two must agree, so neither owns the rules: both read
+`resolve/visibility.py` — which entities are listed, which of their props are
+readable, whether their contents are revealed. What is left here is purely the
+*shape*: turning those answers into the protocol's models.
 
 Pure functions over `WorldState`; no FastAPI, no engine mutation. Unit-tested
 directly against the `conftest.world` fixture.
@@ -18,7 +13,7 @@ directly against the `conftest.world` fixture.
 
 from __future__ import annotations
 
-from engine.core.entity import KIND_CHARACTER, Entity
+from engine.core.entity import Entity
 from engine.core.events import Event
 from engine.core.world import WorldState
 from engine.io.web.protocol import (
@@ -29,27 +24,28 @@ from engine.io.web.protocol import (
     PlayerView,
     SceneSnapshot,
 )
-
-# Props a non-player entity may reveal. Mirrors the flags render_actor_view
-# shows (view.py:59-67) plus `sprite`, a passthrough visual hint. Deliberately
-# excludes hp/hp_max: NPCs carry no visible HP bar (only the player does),
-# matching the text view, which never prints another character's hp.
-_VISIBLE_PROPS = ("dead", "locked", "immobilized", "bound", "pronouns", "sprite")
+from engine.resolve.visibility import (
+    reveals_contents,
+    visible_contents,
+    visible_entities,
+    visible_props,
+)
 
 
 def _entity_view(world: WorldState, entity: Entity, *, reveal_contents: bool) -> EntityView:
-    props = {k: entity.props[k] for k in _VISIBLE_PROPS if k in entity.props}
+    props = visible_props(world, entity)
     prop_meta = {k: entity.prop_meta[k] for k in props if k in entity.prop_meta}
 
-    contents: list[EntityView] | None = None
-    # Same rule as view.py:73 — you can see into an open, non-character
-    # container, but not a locked one or another character's inventory. Nested
+    # `None` contents means opaque (a pocket, a locked chest); an empty list
+    # means open and empty — a distinction the renderer draws, so ask
+    # `reveals_contents` rather than inferring it from an empty result. Nested
     # contents are opaque (reveal_contents=False), matching the text view's
     # single level of "· contains …".
-    if reveal_contents and entity.kind != KIND_CHARACTER and not entity.props.get("locked"):
+    contents: list[EntityView] | None = None
+    if reveal_contents and reveals_contents(world, entity):
         contents = [
             _entity_view(world, c, reveal_contents=False)
-            for c in world.contents(entity.id)
+            for c in visible_contents(world, entity)
         ]
 
     return EntityView(
@@ -109,8 +105,7 @@ def project_scene(world: WorldState, player_id: str) -> SceneSnapshot:
 
     entities = [
         _entity_view(world, e, reveal_contents=True)
-        for e in world.entities_at(loc.id)
-        if e.id != player_id
+        for e in visible_entities(world, player_id)
     ]
 
     inventory = [
@@ -162,7 +157,7 @@ def event_visible(world: WorldState, player_id: str, event: Event) -> bool:
     )
 
 
-def _redact_effect(player_id: str, effect):
+def _redact_effect(world: WorldState, player_id: str, effect):
     """Strip an effect of anything the snapshot would hide, keeping only what a
     witness in the room legitimately sees.
 
@@ -187,7 +182,7 @@ def _redact_effect(player_id: str, effect):
         # Own numbers (the player's hp bar) yes; another entity's, never.
         return effect if effect.entity_id == player_id else None
     if t == "set_prop":
-        if effect.entity_id == player_id or effect.key in _VISIBLE_PROPS:
+        if effect.entity_id == player_id or effect.key in world.prop_classes.visible:
             return effect
         return None
     if t == "create_entity":
@@ -197,7 +192,7 @@ def _redact_effect(player_id: str, effect):
         # A newcomer appears (position/name/kind visible), but its private props
         # (coins, hp, hidden flags) are redacted to the same whitelist as a
         # room entity in the snapshot.
-        props = {k: ent.props[k] for k in _VISIBLE_PROPS if k in ent.props}
+        props = visible_props(world, ent)
         meta = {k: ent.prop_meta[k] for k in props if k in ent.prop_meta}
         return effect.model_copy(
             update={"entity": ent.model_copy(update={"props": props, "prop_meta": meta})}
@@ -215,7 +210,9 @@ def project_event(world: WorldState, player_id: str, event: Event) -> Event | No
     if not event_visible(world, player_id, event):
         return None
     effects = [
-        red for eff in event.effects if (red := _redact_effect(player_id, eff)) is not None
+        red
+        for eff in event.effects
+        if (red := _redact_effect(world, player_id, eff)) is not None
     ]
     if not effects:
         return None

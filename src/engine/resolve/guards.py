@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from engine.core.effects import Effect
 from engine.core.entity import KIND_CHARACTER, Entity
+from engine.core.prop_classes import LOCKED_KEY
 from engine.core.world import WorldState
 
 # An utterance that is nothing but a bracketed stage direction, e.g.
@@ -121,9 +122,7 @@ def actor_not_restrained(ctx: GuardContext, effect: Effect) -> GuardVerdict | No
     # deterministic backstop so "bound" survives beyond the narration that
     # created it. Freeing = set_prop immobilized/bound false (by the captor,
     # a helper, or a plausibility-reviewed struggle).
-    if not any(
-        ctx.actor.props.get(k) for k in ctx.world.prop_classes.restraint
-    ):
+    if not ctx.world.prop_classes.is_restrained(ctx.actor):
         return None
     if effect.type == "move_to" and effect.entity_id != ctx.actor.id:
         return None
@@ -185,7 +184,7 @@ def speak_target_reachable(ctx: GuardContext, effect: Effect) -> GuardVerdict | 
             "clearly in the summary_note that the person is "
             "absent"
         )
-    if target.props.get("dead"):
+    if ctx.world.prop_classes.is_dead(target):
         return GuardVerdict(
             problem=f"{target.name} is dead and will never respond; "
             "if the character still wants to speak to the "
@@ -249,12 +248,12 @@ def taking_needs_consent_or_an_open_lid(
     if entity.container_id in (None, ctx.actor.id):
         return None
     holder = ctx.world.get(entity.container_id)
-    if holder.kind == KIND_CHARACTER and not holder.props.get("dead"):
+    if holder.kind == KIND_CHARACTER and not ctx.world.prop_classes.is_dead(holder):
         return GuardVerdict(
             problem=f"{entity.name} is held by {holder.name} and cannot simply be taken; "
             "interact with them instead"
         )
-    if holder.props.get("locked"):
+    if ctx.world.prop_classes.is_locked(holder):
         return GuardVerdict(
             problem=f"{holder.name} is locked; unlock it first to take out {entity.name}"
         )
@@ -309,13 +308,13 @@ def unlocking_needs_the_key(ctx: GuardContext, effect: Effect) -> GuardVerdict |
     # opened locked strongboxes by persuasion). Convention: the container's
     # `key_id` prop names its key entity — holding that key settles the
     # unlock deterministically; a lock with no known key goes to review.
-    if effect.key != "locked" or bool(effect.value):
+    if effect.key != LOCKED_KEY or bool(effect.value):
         return None
     target = ctx.world.entities.get(effect.entity_id)
-    if target is None or not target.props.get("locked"):
+    if target is None or not ctx.world.prop_classes.is_locked(target):
         return None  # unknown or already unlocked; nothing to defend
-    key_id = target.props.get("key_id")
-    if not isinstance(key_id, str) or key_id not in ctx.world.entities:
+    key_id = ctx.world.prop_classes.lock_key_id(target)
+    if key_id is None or key_id not in ctx.world.entities:
         return GuardVerdict(
             review=f"unlocking {target.name}, which names no key — does the "
             "actor have a real means to open it?",
@@ -451,12 +450,12 @@ def taking_money_needs_consent_or_an_open_lid(
     source = ctx.world.entities.get(effect.from_id)
     if source is None or effect.from_id == ctx.actor.id:
         return None
-    if source.kind == KIND_CHARACTER and not source.props.get("dead"):
+    if source.kind == KIND_CHARACTER and not ctx.world.prop_classes.is_dead(source):
         return GuardVerdict(
             problem=f"{source.name}'s {effect.key} cannot simply be taken; "
             "interact with them instead"
         )
-    if source.props.get("locked"):
+    if ctx.world.prop_classes.is_locked(source):
         return GuardVerdict(
             problem=f"{source.name} is locked; unlock it first to take "
             f"out its {effect.key}"
@@ -475,10 +474,22 @@ def destruction_has_limits(ctx: GuardContext, effect: Effect) -> GuardVerdict | 
             "characters fall through wounds (modify_num hp) and the "
             "engine's death rule, and corpses stay in the world"
         )
+    # Every destroy is reviewed, including your own possessions. "You hold it,
+    # so it's yours to consume" was the wrong question: it asks whether the
+    # actor *may* destroy this thing, never whether this thing is what the
+    # intent was about. A live playtest turned "drink from my mug of ale" into
+    # destroy(purse) with a note about the ale — held, permitted, and a lie.
+    # The review is the only layer that sees the intent, the note and the
+    # effects together, and destroys are rare enough that always paying for it
+    # costs little.
     if effect.entity_id == ctx.actor.id or _held_by(
         ctx.world, effect.entity_id, ctx.actor.id
     ):
-        return None  # consuming or discarding what you hold is yours to do
+        return GuardVerdict(
+            review=f"destroying {target.name}, which {ctx.actor.name} holds — is "
+            "this the thing the intent names, and does the intent really "
+            "consume or break it?"
+        )
     return GuardVerdict(
         review=f"destroying {target.name}, which {ctx.actor.name} is not holding"
     )

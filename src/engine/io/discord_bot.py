@@ -235,7 +235,7 @@ class GameBot(commands.Bot):
                 await send_text(channel, result.narration)
                 await session.engine.catch_up_npcs()
                 await post_observations(channel, session)
-                if session.engine.world.get(session.player_id).props.get("dead"):
+                if session.engine.is_dead(session.player_id):
                     session.over = True
                     await channel.send(
                         "💀 **You have fallen. This is where the journey ends.**"

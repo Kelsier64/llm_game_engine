@@ -37,7 +37,7 @@ def expand_effects(
     if actor is None:
         result.problems.append(f"unknown actor: {actor_id}")
         return result
-    if actor.props.get("dead"):
+    if world.prop_classes.is_dead(actor):
         result.problems.append(f"{actor.name} is dead and can no longer act")
         return result
     if actor.location_id is None or actor.tile is None:

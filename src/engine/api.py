@@ -16,6 +16,7 @@ from engine.core.clock import Scheduler
 from engine.core.effects import Effect, ModifyNum, SetProp
 from engine.core.entity import KIND_CHARACTER, SYSTEM_ACTOR, PropValue
 from engine.core.events import Event
+from engine.core.prop_classes import DEAD_KEY
 from engine.core.world import WorldState
 from engine.io.persistence import SaveFile
 from engine.resolve.pipeline import AgentSet, ResolvePipeline, ResolveResult
@@ -139,7 +140,7 @@ class GameEngine:
         listeners.discard(event.actor_id)
         for npc_id in listeners & self.npcs.keys():
             npc = self.world.entities.get(npc_id)
-            if npc is not None and not npc.props.get("dead"):
+            if npc is not None and not self.world.prop_classes.is_dead(npc):
                 self.scheduler.schedule(self.world.clock.now, npc_id)
                 # Only *player-caused* salience earns the off-screen
                 # exemption. If NPC-to-NPC chatter armed it too, two NPCs
@@ -150,9 +151,19 @@ class GameEngine:
                     self._reactive_wakes.add(npc_id)
 
     async def submit_intent(
-        self, actor_id: str, intent: str, advance_clock: bool = True
+        self,
+        actor_id: str,
+        intent: str,
+        advance_clock: bool = True,
+        narrate: bool = True,
     ) -> ResolveResult:
-        result = await self.pipeline.resolve(actor_id, intent)
+        """Resolve one free-text intent into committed events.
+
+        `narrate=False` skips the closing narrator call and leaves
+        `result.narration` empty — for actors whose prose nobody reads (NPC
+        turns), where narrating is a paid-for string thrown away.
+        """
+        result = await self.pipeline.resolve(actor_id, intent, narrate=narrate)
         if result.ok:
             # A plan can be several steps; each committed step is published as
             # its own event so observers perceive them in order.
@@ -176,7 +187,7 @@ class GameEngine:
         hp prop are outside the rule and cannot die this way.
         """
         for entity in list(self.world.entities.values()):
-            if entity.kind != KIND_CHARACTER or entity.props.get("dead"):
+            if entity.kind != KIND_CHARACTER or self.world.prop_classes.is_dead(entity):
                 continue
             hp = entity.props.get("hp")
             if (
@@ -186,11 +197,17 @@ class GameEngine:
             ):
                 event = self.world.commit(
                     SYSTEM_ACTOR,
-                    [SetProp(entity_id=entity.id, key="dead", value=True)],
+                    [SetProp(entity_id=entity.id, key=DEAD_KEY, value=True)],
                     note=f"{entity.name} collapses, lifeless.",
                     location_id=entity.location_id,
                 )
                 self._publish(event)
+
+    def is_dead(self, entity_id: str) -> bool:
+        """Whether a character has fallen — the reading frontends should use for
+        their game-over check, instead of reaching for the raw prop."""
+        entity = self.world.entities.get(entity_id)
+        return entity is not None and self.world.prop_classes.is_dead(entity)
 
     def commit_world_event(self, note: str, location_id: str | None = None) -> Event:
         """A pure narrative event from the world itself (director, weather).
@@ -337,7 +354,7 @@ class GameEngine:
             npc = self.world.entities.get(key)
             reactive = key in self._reactive_wakes
             self._reactive_wakes.discard(key)
-            if mind is None or npc is None or npc.props.get("dead"):
+            if mind is None or npc is None or self.world.prop_classes.is_dead(npc):
                 continue  # detached, destroyed, or dead — never wakes again
             # A reactive wake (spoken to, robbed, watched someone bolt) takes
             # a real turn even when the player has moved on: the witness of a

@@ -24,6 +24,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
+# Well-known prop *keys* the engine itself writes or reads by name. They used to
+# be bare string literals scattered across guards, views, the api and every
+# frontend; naming them here means one place to look and no chance of a typo
+# drifting one reader away from the others.
+DEAD_KEY = "dead"  # set by the casualty rule, never declared (see `terminal`)
+LOCKED_KEY = "locked"  # truthy = a container that hides and withholds contents
+KEY_ID_KEY = "key_id"  # on a lockable container: the id of the key that opens it
+PRONOUNS_KEY = "pronouns"
+SPRITE_KEY = "sprite"  # frontend visual hint; carries no rules meaning
+
 # Engine defaults — the semantics every world has before a scenario adds more.
 
 # Countable wealth: a bare positive modify_num on these is money from nowhere;
@@ -40,11 +50,19 @@ _DEFAULT_CURRENCY = frozenset(
 
 # Terminal facts about a character: nobody *declares* these — death is the
 # engine's casualty rule, never a set_prop.
-_DEFAULT_TERMINAL = frozenset({"dead"})
+_DEFAULT_TERMINAL = frozenset({DEAD_KEY})
 
 # Conditions that take away a character's legs and hands (contest / restraint
 # guards key off these).
 _DEFAULT_RESTRAINT = frozenset({"immobilized", "bound"})
+
+# Props any observer may read off *another* entity. Everything else on a
+# non-player entity is private: hp, coins, quest flags and scenario bookkeeping
+# never reach a bystander's view or the wire. The full set is computed (see
+# `PropClasses.visible`) as these plus the terminal, restraint and lock keys, so
+# a scenario that declares a custom restraint gets it rendered for free instead
+# of enforcing a condition nobody can see.
+_DEFAULT_VISIBLE = frozenset({PRONOUNS_KEY, SPRITE_KEY})
 
 # Vital stats a single hostile change may not overshoot, mapped to the prop that
 # names their maximum. An empty string means "no max prop — cap by the current
@@ -102,6 +120,8 @@ class PropClasses:
             capped=merged_capped,
         )
 
+    # ------------------------------------------------------------ key classes
+
     def is_currency(self, key: str) -> bool:
         return key in self.currency
 
@@ -113,6 +133,37 @@ class PropClasses:
 
     def is_capped(self, key: str) -> bool:
         return key in self.capped
+
+    @property
+    def visible(self) -> frozenset[str]:
+        """Prop keys an observer may read off another entity.
+
+        Computed, not stored: the terminal, restraint and lock keys are visible
+        *because* they are those classes, so widening a class in a scenario
+        widens what the views and the wire show, with no second declaration to
+        keep in sync."""
+        return _DEFAULT_VISIBLE | self.terminal | self.restraint | {LOCKED_KEY}
+
+    # ---------------------------------------------------------- entity states
+
+    def is_dead(self, entity) -> bool:
+        """The one reading of the casualty rule's flag. `terminal` is the wider
+        class of facts nobody may *declare*; death is the one the engine acts
+        on (skipped turns, lootable corpses, game over)."""
+        return bool(entity.props.get(DEAD_KEY))
+
+    def is_locked(self, entity) -> bool:
+        return bool(entity.props.get(LOCKED_KEY))
+
+    def lock_key_id(self, entity) -> str | None:
+        """The entity id of the key that opens this container, if it names one.
+        A lock with no declared key isn't unopenable — it just can't be settled
+        deterministically, so the guard sends it to review instead."""
+        key_id = entity.props.get(KEY_ID_KEY)
+        return key_id if isinstance(key_id, str) else None
+
+    def is_restrained(self, entity) -> bool:
+        return any(entity.props.get(k) for k in self.restraint)
 
     def cap_reference(self, entity, key: str) -> float | None:
         """The most a single hostile change to `key` may remove from `entity`:

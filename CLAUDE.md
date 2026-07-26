@@ -114,8 +114,8 @@ correction signal.
    per function; consent, restraint, reach, key possession, currency
    conservation, no death declarations) then `expand.py` expands movement
    (A*) → steps with Custom effects **or** guard-flagged sensitive effects
-   (create_entity, touching another entity's state, keyless unlock,
-   revival, unheld destroy) pass a small-model plausibility + legitimacy +
+   (create_entity, any destroy, touching another entity's state, keyless
+   unlock, revival) pass a small-model plausibility + legitimacy +
    bookkeeping review → hostile steps (negative modify_num / restraint
    set_prop on a present, living, unrestrained character) get a
    contest-referee ruling (lands / partial / avoided; the referee's note
@@ -126,7 +126,17 @@ correction signal.
 4. Only when everything passes does each step commit to the real world;
    `api.py` publishes event by event.
 5. The narrator gets only the summary_notes; its prompt forbids adding facts
-   the notes don't state.
+   the notes don't state. NPC turns pass `narrate=False` — nobody reads an
+   NPC's second-person prose, so paying for it is waste.
+
+**The review is the only layer that sees intent + note + effects together.**
+Everything below it judges one effect against world state, so it structurally
+cannot notice that the effects and the sentence are about different things.
+Hence the audit runs both ways: `unbacked_claims` (the note claims a change no
+effect performs) and `unasked_effects` (an effect changes something neither the
+intent nor the note asked for — the live `drink my ale` turn that committed
+`destroy(purse)`). Both are LLM judgements; the deterministic half is that
+every `destroy` is flagged for review, even one you hold.
 
 **Players and NPCs share this pipeline** — there is no player-special branch
 in the engine; the player is just an agent whose intents come from the
@@ -210,19 +220,29 @@ see them. Never call `world.commit()` directly (it bypasses publish).
 
 ### Containers, locks, restraint
 
-- The view (`resolve/view.py`) reveals contents only of **unlocked,
-  non-character** containers (drawers, cabinets). A character's inventory
-  is private (no seeing into pockets). A locked container hides its
-  contents and blocks taking.
+- Visibility has ONE implementation: `resolve/visibility.py`. It reveals
+  contents only of **unlocked, non-character** containers (drawers,
+  cabinets); a character's inventory is private (no seeing into pockets); a
+  locked container hides its contents and blocks taking; another entity's
+  props are filtered to `world.prop_classes.visible`. `resolve/view.py`
+  (text for the LLM) and `io/web/projection.py` (structure for the 2D
+  client) only shape those answers — never re-decide them, or the picture
+  and the prose drift apart.
+- Prop keys the engine itself reads or writes (`dead`, `locked`, `key_id`,
+  `pronouns`, `sprite`) come from `core/prop_classes.py`, never bare
+  strings; `is_dead` / `is_locked` / `is_restrained` / `lock_key_id` are the
+  readings. Frontends use `GameEngine.is_dead(id)` for game-over.
 - Convention: a lock's `key_id` prop names its key entity — the guard
   enforces possession deterministically (no key → rejection; unlocking =
   holding the key → `set_prop(container, "locked", false)`; lock without
   `key_id` → review instead).
 - Taking from an inanimate container is a direct reach-in; taking from a
   **living character** requires their consent (corpses are searchable).
-- A character with `immobilized`/`bound` set can speak but not walk or
-  handle items (deterministic guard in `expand.py`); restrain = custom +
-  `set_prop`, free = set false.
+- A character with a restraint prop set (`prop_classes.restraint`, default
+  `immobilized`/`bound`) can speak but not walk or handle items
+  (deterministic guard); restrain = custom + `set_prop`, free = set false.
+  A scenario-declared restraint is rendered in both views for free — the
+  visible-prop whitelist is computed from the classes, not listed twice.
 
 ### Money, numeric props, combat
 

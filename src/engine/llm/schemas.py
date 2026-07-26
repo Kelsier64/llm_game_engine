@@ -43,13 +43,13 @@ class Proposal(BaseModel):
 
 
 class PlausibilityVerdict(BaseModel):
-    """Small-model review of a step containing Custom effects.
+    """Small-model review of a flagged step.
 
-    Two judgements in one pass: is the act plausible in this world, and is
-    every outcome the step *claims* (in its description / note) actually
-    performed by a structured effect in the list. Claims with no backing
-    effect are the "ghost success" failure mode — pretty narration over
-    unmoved state.
+    Three judgements in one pass: is the act plausible in this world, and does
+    the bookkeeping match the story in *both* directions — every outcome the
+    step claims backed by an effect, and every effect asked for by the intent.
+    The two failure modes are mirror images: narration over unmoved state, and
+    state moving with nothing said about it.
     """
 
     allowed: bool
@@ -60,6 +60,15 @@ class PlausibilityVerdict(BaseModel):
             "State changes the description or note claims happened but no "
             "effect in the step actually performs; empty when the story "
             "matches the bookkeeping"
+        ),
+    )
+    unasked_effects: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Effects that change something neither the character's stated "
+            "intent nor the step's note asked for — a stray target, an item "
+            "quietly destroyed or handed over, a prop nobody mentioned; empty "
+            "when every effect serves the intent"
         ),
     )
 

@@ -14,16 +14,23 @@
 - [代理心智 (`agents/`)](#代理心智-agents)
 - [引擎門面 (`api.py`)](#引擎門面-apipy)
 - [IO 層 (`io/`)](#io-層-io)
+- [前端 (CLI / Discord / Web)](#前端-cli--discord--web)
 - [一個行動的一生](#一個行動的一生)
 - [時間模型](#時間模型)
+- [內容生成 (`gen/`)](#內容生成-gen)
 - [測試策略](#測試策略)
+- [已知缺口](#已知缺口)
 - [不變式檢查表](#不變式檢查表)
 
 ## 分層總覽
 
 ```
-                 ┌──────────────────────────────────────────┐
-                 │  io/  — CLI frontend, YAML scenarios,    │
+    ┌───────────────────────────────────────────────────────────────┐
+    │  frontends — CLI REPL · Discord bot · Web (FastAPI + WS +     │
+    │  PixiJS browser client).  None of them holds any authority.   │
+    └───────────────────────────────┬───────────────────────────────┘
+                 ┌──────────────────▼───────────────────────┐
+                 │  io/  — frontends, YAML scenarios,       │
                  │         SQLite save (event log)          │
                  └───────────────────┬──────────────────────┘
                                      │ submit_intent / apply_effects
@@ -76,6 +83,7 @@ src/engine/
 │   ├── pipeline.py   # resolve(): proposer loop, dry-run plan, narrator
 │   ├── guards.py     # the guard registry: one rule per function
 │   ├── expand.py     # movement expansion; dispatches to the registry
+│   ├── visibility.py # 誰看得見什麼——文字 view 與結構投影的唯一規則來源
 │   └── view.py       # actor snapshot & recent-events rendering
 ├── llm/              # model plumbing
 │   ├── models.py     # azure_model(tier) — large/medium/small
@@ -85,6 +93,7 @@ src/engine/
 │   ├── npc.py        # NpcMind: perceive → decide → act loop
 │   ├── memory.py     # MemoryStore: long-term / plans / episodic
 │   ├── perception.py # PerceptionService: event routing & buffers
+│   ├── suggest.py    # ActionSuggester: 2-4 候選意圖（純 UX，無權威）
 │   └── director.py   # Director: ambient narrative injection
 ├── gen/              # content generation — LLM proposes, validator adjudicates
 │   ├── spec.py       # ScenarioSpec/EntitySpec output schema + spec→data/entity
@@ -92,10 +101,25 @@ src/engine/
 │   ├── generate.py   # generate→validate→retry loop; scenario/character agents
 │   └── spawn.py      # runtime adapter: EntitySpec → CreateEntity + attach_npc
 └── io/
-    ├── cli.py        # terminal REPL frontend (+ /spawn command)
+    ├── cli.py        # terminal REPL frontend (+ /spawn command); build_engine() 是
+    │                 #   三個前端共用的組裝點
+    ├── discord_bot.py# Discord frontend: 一頻道一局，建議做成按鈕
+    ├── web/          # Web frontend backend
+    │   ├── protocol.py   # 線上合約：Server/ClientMessage 判別聯集 + 場景模型
+    │   ├── projection.py # 結構化場景投影（view.py 的可見性孿生）
+    │   ├── sessions.py   # WebSession/SessionManager：turn lock、事件扇出、scrollback
+    │   ├── server.py     # FastAPI：REST 大廳 + 每連線一個 WebSocket
+    │   └── __main__.py   # uvicorn 進入點（--debug 開放 debug_set_prop）
     ├── scenario.py   # YAML → Scenario; parse_scenario(dict) is the file-free half
     ├── generate.py   # CLI: python -m engine.io.generate "<brief>" → YAML
-    └── persistence.py# SaveFile: SQLite append-only event log
+    └── persistence.py# SaveFile: SQLite append-only event log + meta 表
+
+web/                  # 瀏覽器客戶端（Vite + TypeScript + PixiJS，非 Python 套件）
+├── src/net/          # WebSocket 連線 + 由 protocol.py 鏡射的型別
+├── src/state/        # Store：訊息 → UI 狀態
+├── src/render/       # Pixi 棋盤：scene、entityToken、camera、spriteMap、themes
+├── src/anim/         # AnimationDirector + 序列化動畫佇列
+└── src/ui/           # DOM 面板：狀態列、日誌、建議、輸入列、背包
 ```
 
 ## 確定性核心 (`core/`)
@@ -148,12 +172,20 @@ Landmark 錨點經常是阻擋 tile（一口井、一張長桌）；A*
 `custom` 僅承載敘事份量；機制上的後果必須搭配
 `set_prop`/`modify_num`（例如：戰鬥 = 描述打擊的 `custom` +
 `modify_num(hp, -N, minimum=0)`）。含有 custom 效果的步驟——或任何
-被守衛標記為敏感的結構化效果（建立 entity、觸碰另一 entity 的
-狀態、以無已知鑰匙解鎖、復活、銷毀未持有之物）——會
+被守衛標記為敏感的結構化效果（建立 entity、**任何 `destroy`**、
+觸碰另一 entity 的狀態、以無已知鑰匙解鎖、復活）——會
 在管線中額外通過一次小模型審查，判定其合理性、*正當性*
-（收益的來源、手段的持有、量級的合理）與*帳目*：描述或註記
-宣稱、但沒有效果實際執行的任何狀態變動（`unbacked_claims`）都會
-拒絕整個計畫——即「幽靈成功」守衛。
+（收益的來源、手段的持有、量級的合理）與**雙向帳目**：
+
+- `unbacked_claims`——描述或註記宣稱、但沒有效果實際執行的狀態
+  變動（「幽靈成功」：漂亮的敘述蓋在沒動的狀態上）。
+- `unasked_effects`——效果做了意圖與 note 都沒要求的變動（「喝我的
+  麥酒」卻 commit `destroy(purse)`；一整杯酒無聲離開背包）。
+
+兩者是彼此的鏡像，任一非空即拒絕整個計畫。**審查是整條管線裡
+唯一同時看得到原始 intent、步驟 note 與實際效果的一層**——它以下
+的每一道守衛都只拿單一效果對世界狀態判定，結構上不可能發現
+「效果和這句話講的是兩回事」。
 
 **受爭議的行為交由裁判，量級由引擎裁定。** 傷害或束縛另一個在場、
 存活、未受束縛角色的步驟（負值 `modify_num`，或
@@ -196,6 +228,16 @@ prop 語意表**：某個 prop 鍵是貨幣（守恆）、終局（不可宣告�
 預設加場景**加性**擴充（`extend()`，只能加寬、不能移除預設，故 LLM
 無從鬆綁）。和 `space` 一樣是遊玩期不可變、隨 genesis/replay 傳入而
 **不進 snapshot** 的設定——replay 等值性因此不受影響。
+
+它同時是引擎自己讀寫的那幾個 prop 鍵的唯一出處：模組常數
+`DEAD_KEY` / `LOCKED_KEY` / `KEY_ID_KEY` / `PRONOUNS_KEY` /
+`SPRITE_KEY`，加上判讀用的 `is_dead()` / `is_locked()` /
+`lock_key_id()` / `is_restrained()`——過去這些是散在守衛、view、
+api 與三個前端裡的裸字串。另有一個**計算而非儲存**的
+`visible`：他人身上可被觀察的 prop 鍵 = pronouns/sprite ∪ terminal
+∪ restraint ∪ {locked}。因為是算出來的，場景宣告一個自訂束縛
+prop，它就自動在文字與畫面上看得見——不必第二次宣告，也不會再
+發生「守衛執行了、UI 卻不顯示」的漂移。
 
 - **`commit(actor_id, effects, intent, note, location_id) → Event`**——
   單一改動路徑。先驗證*所有*效果（entity 存在、可行走性、
@@ -303,9 +345,10 @@ intent ──► render view + recent events (view.py)
   容器（無操作重送）會被 `world.validate_effect` 拒絕——這封住
   了「幽靈麥酒」：同一杯酒被反覆「端上」而狀態未動；續一杯是
   `create_entity` 新物品，不是再轉移同一杯。
-- **束縛守衛**——設有 `immobilized`/`bound` 的行動者不能
+- **束縛守衛**——設有束縛 prop（`prop_classes.restraint`，預設
+  `immobilized`/`bound`）的行動者不能
   自行移動、轉移物品或移動金錢（說話與 custom 掙扎仍可
-  運作）；view 對他人顯示 `bound` 旗標。束縛某人 =
+  運作）；view 與場景投影對他人顯示該旗標。束縛某人 =
   `custom` + `set_prop(target, "immobilized", true)`；解放 =
   設為 false。
 - **說話守衛**——*只是*舞台指示的話語
@@ -340,20 +383,38 @@ intent ──► render view + recent events (view.py)
 - **死亡守衛**——對另一角色的 `set_prop(dead, true)` 會被
   拒絕：死亡是引擎的傷亡規則，永遠不是一項宣告。
   復活（`dead` → false）被標記為待審查。
-- **銷毀守衛**——角色永遠不能被 `destroy`；消耗你所持有之物
-  是免費的；銷毀其他任何東西都被標記為待審查。
+- **銷毀守衛**——角色永遠不能被 `destroy`；其餘**一律**標記為待
+  審查，包含你自己手上的東西。「持有即免費放行」曾是敞開的洞：
+  持有回答的是「你可不可以毀掉它」，而不是「這是不是你這句話講的
+  那個東西」——實測中 `drink from my mug of ale` 就這樣 commit 了
+  `destroy(purse)`，合法、被允許，而且日誌撒謊。destroy 很稀少，
+  一律付一次審查成本很划算。
 - **敏感性旗標**——`create_entity`，以及觸碰另一 entity 的
   `set_prop`/正值 `modify_num`，即使沒有 `custom` 也會把步驟
   標記為待合理性審查（敵意的數值代價改為了結給 contest 裁判，
   故戰鬥不會被雙重計費）。
 
-### View 渲染 (`view.py`)
+### 可見性 (`visibility.py`) 與 View 渲染 (`view.py`)
+
+**可見性規則只有一份**，住在 `resolve/visibility.py`：
+`visible_entities()`（你看得到同一 location 的哪些 entity）、
+`reveals_contents()` / `visible_contents()`（已解鎖的非角色容器
+內容一層可見；上鎖容器隱藏；角色物品欄一律私密——看不進口袋）、
+`visible_props()`（他人身上只讀 `prop_classes.visible` 白名單：
+狀態旗標、pronouns、sprite——絕不含 hp、coins 或場景暗記）、
+`status_flags()`（同一份白名單的短旗標文字版，`sprite` 排除，
+因為資產名稱在敘述裡只是雜訊）。行動者自己不受限——你當然知道
+自己全部的 prop。
+
+兩個消費者只負責*形狀*：`resolve/view.py` 渲成給 LLM 的文字，
+`io/web/projection.py` 渲成給 2D 渲染器的結構資料。這兩者過去
+各寫一次規則且**已經漂移過**（旗標判斷寫死 `immobilized`/`bound`，
+守衛卻讀 `prop_classes.restraint`）。規則只有一份之後，隱藏語意
+（上鎖、日後的隱匿）加一次就兩邊同時生效。
 
 `render_actor_view()` 為 proposer 與 NPC 心智建立行動者的世界
 快照：遊戲時間、自身、location + 所站 tile、landmark、出口、
 同處的 entity 及其 id/旗標、自己的物品欄、自己的狀態 prop。
-**容器可見性規則**存在於此：已解鎖的非角色容器內嵌列出
-內容物；上鎖容器隱藏之；角色的物品欄一律私密（看不進口袋）。
 數值 prop 以 float 儲存（`modify_num`/`transfer_num` 的算術），
 但 `fmt_prop_value()` 讓整數值顯示為 `coins=14` 而非 `14.0`——
 玩家與送進 LLM 的快照皆然。角色的 `pronouns` prop（若有）會
@@ -372,7 +433,8 @@ intent ──► render view + recent events (view.py)
   關鍵場景）、**medium**（proposer；預設後備）、**small**
   （合理性審查、例行 NPC tick）。
 - **`schemas.py`**——結構化輸出：`Proposal` / `PlannedStep`、
-  `PlausibilityVerdict`（`allowed` + `reason` + `unbacked_claims`）、
+  `PlausibilityVerdict`（`allowed` + `reason` + `unbacked_claims`
+  + `unasked_effects`）、
   `ContestVerdict`（`outcome: avoided|grazed|solid` 分級 + 替代 `note` +
   `reason`；裁判選檔位、引擎算數字）、`NpcDecision`（`intent`、
   `new_memories: [MemoryWrite]`、可選 `plans`、`wake_in_minutes`）。
@@ -386,11 +448,14 @@ intent ──► render view + recent events (view.py)
   - `NPC_DECISION_INSTRUCTIONS`——每回合一個第一人稱意圖、無刺激時
     遵循計畫、被搭話時確實回答、對威脅做出反應、
     記憶重要性量表。
-  - `PLAUSIBILITY_INSTRUCTIONS`——兩項判斷：合理性與正當性
+  - `PLAUSIBILITY_INSTRUCTIONS`——三項判斷：合理性與正當性
     （拒絕物理違規／憑空變出／影響不在場者，並
     檢查收益來源、手段持有、量級合理；
-    允許合理的創意）以及帳目稽核（列出
-    宣稱但無效果支撐的狀態變動；嘗試本身不需支撐）。
+    允許合理的創意）、帳目稽核（列出
+    宣稱但無效果支撐的狀態變動；嘗試本身不需支撐），以及
+    **對意圖的忠實度**（列出意圖與 note 都沒要求的效果：打錯目標、
+    無聲的損失、沒人提過的變動；意圖顯然蘊含的附帶效果不算，
+    判準是「有沒有要求」而非「可不可以做」）。
   - `CONTEST_INSTRUCTIONS`——敵意行為的裁判：衡量知覺、
     狀況與情境；不知情/無助的防守方全額承受（`solid`）；
     只選檔位（`avoided`/`grazed`/`solid`）不出數字，量級由引擎
@@ -423,8 +488,11 @@ intent ──► render view + recent events (view.py)
 3. **決策**——一次 LLM 呼叫 → `NpcDecision`。
 4. **記憶**——寫入 `new_memories`，若有提供則替換計畫。
 5. **行動**——`engine.submit_intent(npc_id, decision.intent,
-   advance_clock=False)`——與玩家*相同*的管線。失敗本身
-   也會被記住（「我試著…但失敗了（…）」）。
+   advance_clock=False, narrate=False)`——與玩家*相同*的管線。
+   `narrate=False`：narrator 寫的是給玩家讀的第二人稱散文，而
+   NPC 的沒人讀——這裡只用 `problems` 與 `duration_minutes`，
+   敘事就是買來即丟的一次模型呼叫，而且落在「同房 NPC 越多越貴」
+   的那條路徑上。失敗本身會被記住（「我試著…但失敗了（…）」）。
 6. 回傳 `duration + wake_in_minutes` 作為下次喚醒延遲。
 
 若 NPC 曾離場（設有 `offscreen_since`），下一回合會注入一則
@@ -455,14 +523,25 @@ intent ──► render view + recent events (view.py)
 注入**一個環境敘事事件**（天氣、遠處聲響）——一個無效果的純
 note 事件。它從不控制角色，也從不改動 entity 狀態。
 
+### ActionSuggester (`suggest.py`)
+
+每回合可選地產生 2–4 個候選意圖（CLI 數字選單、Discord 按鈕、
+Web 建議列）。它是**選配掛件**（`GameEngine.attach_suggester` /
+`suggest_actions`），不屬於 `AgentSet`；小模型呼叫失敗一律降級為
+空選單，永不阻塞輸入。被選中的選項只是純文字意圖——重新從
+`submit_intent` 進入完整的提案／裁決管線，**不攜帶任何權威**。
+這是所有「按鈕式 UI」的通則：按鈕產生的是句子，不是效果。
+
 ## 引擎門面 (`api.py`)
 
 `GameEngine(world, agents, save=None, player_id=None)` 串接一切：
 
-- **`submit_intent(actor_id, intent, advance_clock=True)`**——正典的
-  行動路徑。執行解析管線、發布每個已提交事件，
+- **`submit_intent(actor_id, intent, advance_clock=True, narrate=True)`**
+  ——正典的行動路徑。執行解析管線、發布每個已提交事件，
   然後將時鐘推進 `max(1, duration_minutes)`（僅玩家；NPC
-  回合傳入 `advance_clock=False`）。
+  回合傳入 `advance_clock=False, narrate=False`）。
+- **`is_dead(entity_id)`**——傷亡規則那面旗的唯一讀法，前端的
+  game-over 判斷用它，而不是自己去撈 prop。
 - **`apply_effects()` / `set_prop()` / `modify_num()` /
   `commit_world_event()`**——供前端、腳本與 scenario 邏輯使用的
   非 LLM 改動介面。它們仍會提交**並發布**，故
@@ -523,6 +602,20 @@ NPC 行動永遠不推進全域時鐘——它們活在玩家行動所消耗的
 存檔檔案**即是**事件日誌——沒有快照。`append(event)` /
 `load_events()`；載入時以 `WorldState.replay()` 重建世界。
 
+另有一張 `meta(key, value)` 旁註表，只放*關於*日誌的事實、絕不放
+遊戲狀態（events 表仍是唯一正典）。目前唯一的鍵是 `scenario`：
+`bind_scenario(name)` 在首次開檔時蓋章，之後開檔時比對——把一份
+日誌重播到另一個 genesis 上只會建出一個安靜損壞的世界，所以不
+符即以 `ScenarioMismatch` 大聲失敗。Web 大廳靠這個鍵才能列出
+「可續玩」的存檔而不必用猜的。連線以 `check_same_thread=False`
+建立：Web 後端在 FastAPI threadpool 裡建 session、之後在事件圈
+執行緒追加事件（存取始終序列化，只是不在同一執行緒）。
+
+**尚未持久化的東西**（載入後會遺失）：NPC 的 `MemoryStore` 與
+`offscreen_since`、`PerceptionService` 緩衝、`Scheduler` 佇列。
+replay 之後世界狀態完全一致，但 NPC 只帶回 YAML 的 `mind:` 種子，
+遊玩期間累積的 episodic 記憶全部消失——見[已知缺口](#已知缺口)。
+
 ### 情境 (`scenario.py`)
 
 YAML → `Scenario(name, space, entities, start_time, player_id, npc_seeds,
@@ -544,6 +637,26 @@ default_name)`——生成器的離線驗證器與執行期路徑都直接餵 di
 **dockyard.yaml**（夜間走私：三個播種 NPC、一個上鎖強箱 + 鑰匙、
 賄款、潛行/社交/目擊動態）。
 
+## 前端 (CLI / Discord / Web)
+
+三個前端共用同一台引擎，也共用同一套**回合編排**：
+
+```
+submit_intent(player_id, text) → 顯示 narration
+→ catch_up_npcs()              → NPC 在你花掉的時間裡活過
+→ perception.drain(player_id)  → 印出／推播你觀察到的行
+→ 檢查玩家 dead → 結束或刷新建議選單
+```
+
+三者都經由 `io/cli.py: build_engine(scenario_path, save_path)` 組裝
+引擎（載入場景 → replay 或 genesis → `build_agents` 三層模型 →
+為每個非玩家角色掛 `NpcMind` → 掛 Director 與 Suggester），也都
+遵守同一條紀律：**前端零權威**。任何輸入路徑（打字、數字、按鈕、
+點擊）最後都變成一段純文字意圖丟進 `submit_intent`；唯一的例外
+是除錯用的 prop 覆寫，而它走的是 `engine.set_prop`（真實的
+committed 系統事件）。`result.problems` 是給模型看的修正訊號，
+三個前端一律不顯示給玩家。
+
 ### CLI (`cli.py`)
 
 薄 REPL：補上 NPC → 印出 `render_actor_view` + 抽乾的感知 →
@@ -551,10 +664,65 @@ default_name)`——生成器的離線驗證器與執行期路徑都直接餵 di
 檢查玩家 `dead`。斜線指令：`/look`、`/props <id>`、
 `/set <id> <key> <value>`（經由 `engine.set_prop` 路由，故是真實
 事件）、`/spawn <brief>`（於玩家所在地執行期生成一個新角色並
-入場，見 `gen/`）、`/quit`。失敗只顯示敘事——給模型看的
-`result.problems` 是內部修正訊號，不外洩給玩家。入口：
+入場，見 `gen/`）、`/hints on|off`（建議選單開關）、`/quit`。
+輸入一個個位數字＝選用該編號的建議（`resolve_pick`；超出範圍或
+多位數一律當自由文字）。入口：
 `uv run python -m engine.io.cli scenarios/demo.yaml [--save saves/x.db]`。
 在 Windows 上，用腳本驅動引擎時請設定 `PYTHONIOENCODING=utf-8`。
+
+### Discord (`discord_bot.py`)
+
+一頻道一局。`/new [scenario]` 開一個新頻道並開局；每回合貼出
+場景 embed，並把 `suggest_actions()` 做成可點的按鈕。自由文字
+遊玩以三種方式保留：頻道內的普通訊息（需 Message Content
+Intent）、`/act <intent>` 指令，以及「按鈕從來不是必要的」。
+其餘指令：`/look`、`/hints`、`/end`。每頻道一個 `asyncio.Lock`
+序列化回合；長文以 `chunk_text` 依換行切段送出。
+
+### Web (`io/web/` + `web/`)
+
+後端 = FastAPI，遊玩全在一條 WebSocket 上，REST 只負責大廳
+（`GET /api/scenarios`、`GET /api/saves`、`POST /api/sessions`）。
+`web/dist` 存在時直接由 `/` 提供打包好的前端，否則回一頁建置
+說明。入口：`uv run --extra web python -m engine.io.web`
+（`--debug` 才開放 `debug_set_prop`）。
+
+- **`protocol.py`**——線上合約：`ServerMessage` /`ClientMessage`
+  兩個 pydantic 判別聯集（`session_info`、`snapshot`、
+  `turn_started`、`event`、`narration`、`perception`、
+  `suggestions`、`game_over`、`turn_ended`、`error` ／
+  `intent`、`look`、`set_hints`、`debug_set_prop`），加上渲染器
+  要畫的場景模型（`SceneSnapshot`、`LocationView`、`EntityView`…）。
+  同一個 `TypeAdapter` 既驗證也序列化，測試可雙向 round-trip。
+- **`projection.py`**——`resolve/view.py` 的**可見性孿生**：view
+  把「玩家可以知道什麼」序列化成*文字*給 LLM，這裡把同一份知識
+  序列化成*結構資料*給 2D 渲染器，兩者必須對同一套可見性規則。
+  規則刻意鏡射 view.py：他人口袋不可見、上鎖容器隱藏內容、非
+  玩家實體只揭露一小張 prop 白名單（`_VISIBLE_PROPS`：狀態旗標、
+  pronouns、sprite——刻意不含 hp）。`project_event()` 則是動畫
+  串流用的可見性過濾副本：跨地點的離場事件（其 `location_id` 是
+  目的地）只要有一個 `move_to` 起於玩家所在地就算可見，好讓渲染
+  器演出「走出去」而不是憑空消失；他人的數值變化與非白名單
+  prop 寫入一律剔除，讓事件頻道與快照口徑一致。
+- **`sessions.py`**——`WebSession` 對應 Discord 的 `GameSession`：
+  一局一個引擎、一個 `asyncio.Lock` 序列化回合，另加瀏覽器需要的
+  兩件事：把引擎事件流**扇出**給每個連上的 socket，以及供重連
+  重播的 scrollback（`deque(maxlen=200)`）。每個 session 註冊
+  一個引擎訂閱者 `on_event`，這就是**漸進式串流的分接點**：
+  `submit_intent` / `catch_up_npcs` 一個一個發布 committed 事件，
+  每個可見的當場推給客戶端——所以瀏覽器可以在敘事文字還沒回來
+  之前就先演出 NPC 走路或說話，把 LLM 延遲填起來。訂閱者裡整段
+  包 try/except：一個前端例外絕不能炸掉引擎的 publish 迴圈。
+- **`server.py`**——每條連線一個佇列 + 一個 `_pump` 寫入任務；
+  意圖以背景 task 執行，好讓 receive loop 還能讀到下一則訊息並
+  回 `busy`。session 不存在時**先 accept 再 close(4404)**，否則
+  瀏覽器只看到 1006 而對死連結無限重連。
+- **瀏覽器客戶端（`web/`）**——Vite + TypeScript + PixiJS。
+  `Store` 吃訊息產 UI 狀態，`GameApp`/`Board` 畫棋盤，
+  `AnimationDirector` 把事件串流變成動畫並用一個**序列佇列**保證
+  「先演完這回合的移動／說話，再套用回合結束的權威快照」。
+  session id 放在 URL hash，重新整理即重連原局。客戶端永遠是
+  投影：快照到達就無條件覆寫，前端不做任何補償或推測。
 
 ## 一個行動的一生
 
@@ -637,7 +805,11 @@ replay 等值性，屬未來獨立工作；`LocationSpec` + `validate_location` 
 | pipeline | `test_pipeline.py` 中的 `make_agents()` + `proposer_stub()`：一個依序重播罐頭提案的 `FunctionModel`（接受單步 dict 或 `{"steps": [...]}`） |
 | NPC 心智 | 以 `TestModel(custom_output_args=...)` 給固定的 `NpcDecision`（`test_agents`） |
 | director / 離場 | `test_director_offscreen.py` |
-| scenario + 存檔 | `test_scenario_persistence.py`（YAML 載入、存/載來回） |
+| scenario + 存檔 | `test_scenario_persistence.py`（YAML 載入、存/載來回、`bind_scenario` 蓋章與不符） |
+| 建議 | `test_suggest.py`（`TestModel` 給固定選項；模型爆炸時降級為空選單） |
+| Discord 前端 | `test_discord_bot.py`（純函式 + 以 stub 引擎驅動 session） |
+| Web 投影 | `test_projection.py`（可見性與 `view.py` 對齊、事件重編與遮蔽） |
+| Web 伺服器 | `test_web_server.py`（Starlette `TestClient` + stub engine factory 掛 app，跑 REST 與 WS 全流程，無需 API key） |
 | 生成 / 驗證 | `test_gen_validate.py`（隨附場景全通過 + 每條檢查一個壞例）、`test_generate.py`（`FunctionModel` 跑重試迴圈 + 往返載入）、`test_spawn.py`（執行期入場、感知、replay 等值性） |
 | playtest 回歸 | `test_fixes.py`（親手試玩發現的 bug 各釘一條確定性測試） |
 | 即時模型 | 僅手動驗收——將腳本化的意圖序列送入 `submit_intent()`（絕不手動遊玩），通常委派給下述開發子代理；歷史見 `docs/playtest_report.md` |
@@ -662,7 +834,74 @@ replay 等值性，屬未來獨立工作；`LocationSpec` + `validate_location` 
 
 共用 fixture 在 `tests/conftest.py`（森林 + 城堡 + 英雄 + 劍）。
 部分 fixture 資料刻意使用中文以測試非 ASCII 處理。
-測試套件永遠不需要 API key。
+測試套件永遠不需要 API key（2026-07-26：247 項全綠）。
+
+## 已知缺口
+
+### A. 試玩實錘的行為缺口（機制已補，2026-07-26；待即時模型驗收）
+
+以下三項在 tavern 場景的即時模型試玩中重現。三者同源：`destroy`
+這條路徑上，引擎只問「這東西是不是你手上的」，不問「這東西是不是
+你這句話講的那個」。
+
+**已補上的機制**（2026-07-26）：(a) `destroy` 一律送審，不再因為
+「你持有它」而免審；(b) 原始 `intent` 進入審查 prompt——在此之前
+審查員看得到 note 與效果，卻從來看不到玩家實際說了什麼；(c) 新增
+`unasked_effects` 判斷，把 `unbacked_claims`（宣稱多於效果）補成
+雙向（效果多於宣稱）。確定性的部分是「一律送審」；「這是不是同一
+件東西」仍是小模型的判斷，**因此這三項要等即時模型 playtest 才算
+結案**——照舊由 playtester 跑同一組意圖序列對照。
+
+- **`destroy` 目標與意圖／note 不符。** 意圖 `drink from my mug of
+  ale` 提交後，實際落地的事件是
+  `effects=[destroy(entity_id="purse")]`，note 卻寫
+  `"Kai drinks from his mug of ale."`——引擎銷毀了玩家的錢包，
+  日誌對此撒謊。根因在 `resolve/guards.py` 的
+  `destruction_has_limits`：目標只要（可傳遞地）屬於行動者就直接
+  `return None` 放行，連合理性審查都不送，而審查層之外沒有任何
+  一處把 `destroy` 的目標和步驟 note／原始意圖對照。守恆守衛在此
+  也幫不上忙——錢包是 entity，錢是掛在角色身上的 `coins` prop，
+  所以這次沒有貨幣消失，只是運氣好。
+- **幽靈道具的動作仍然成功。** 上述那回合，`mug of ale` 早已不在
+  玩家背包裡，引擎照樣回敘述 `"You drink from your mug of ale."`。
+  說話守衛會擋幽靈 `target_id`，但「對一件自己並未持有的具名道具
+  動手」沒有對應的確定性檢查，於是提案方隨手抓了個手上的 id 來填。
+- **道具無聲離開背包。** 意圖 `give Old Tobb a sip of my ale`
+  之後，整杯 `Mug of Ale` 離開背包再也沒回來，而敘述只說了「給他
+  一口」。這是「幽靈麥酒」的鏡像：那條守衛擋的是*狀態沒動而虛構
+  在動*，這裡是*狀態動了而虛構沒說*。修正方向與前兩項相同——把
+  「效果集合是否兌現了 note 所述」納入審查。
+
+前端側的對應狀況：這些事件在網頁客戶端只表現為背包列從
+`Carrying (1)` 變成 `Carrying (0)`，沒有任何文字交代，所以玩家
+只會覺得東西平白消失。前端不做補償——正典錯了就是引擎要修。
+
+### B. 結構性缺口（讀碼確認，非試玩發現）
+
+- **心智不進存檔。** 存檔只有事件日誌，`MemoryStore`、
+  `NpcMind.offscreen_since`、`PerceptionService` 緩衝、`Scheduler`
+  佇列都不持久化（`io/cli.py:64-79` 每次都用 YAML 種子重建）。
+  replay 後世界一致，但 NPC 忘掉整場遊戲累積的 episodic 記憶——
+  對一個以「NPC 記得你做過什麼」為賣點的引擎，這是最貴的一個洞。
+- **`duration_minutes` 仍由提案方措辭決定。** 量級已經收歸引擎
+  （contest 檔位 × 引擎倍率 + 量級守衛），但時間沒有：
+  `PlannedStep.duration_minutes` 只有 `ge=0`，沒有上限也沒有守衛，
+  一句「我花八小時打鐵」就能推動時鐘八小時。
+- **`theme` / landmark `sprite` 是死欄位。** `projection.py` 以
+  `getattr(loc, "theme", None)`／`getattr(lm, "sprite", None)` 讀取，
+  但 `core/space.py` 的 `Location`/`Landmark` 根本沒有這兩個欄位、
+  場景 YAML 也無從宣告，所以永遠是 `None`。要嘛把欄位加進 space
+  模型與 scenario schema，要嘛刪掉這層假的向前相容。（entity 上的
+  `sprite` prop 不同，它是真的：在 `prop_classes.visible` 裡，
+  會送到客戶端。）
+- **Web session 永不回收。** `SessionManager.sessions` 只增不減
+  （`io/web/sessions.py:245`），一個 session 連同它的引擎與 SQLite
+  連線活到行程結束。單機自用無礙，多人或長跑就是洩漏。
+- **`space` 仍在正典之外**（roadmap G3）：`replay()` 收外部
+  `space` 參數、`snapshot()` 不含 space、`fork()` 共用 space 物件。
+  地形不可變，且結構自由（炸牆、開路）沒有落點。這是唯一一項
+  「越晚做越貴」的日誌格式手術，見 `docs/freedom_roadmap.md`
+  Phase 11。
 
 ## 不變式檢查表
 
@@ -701,3 +940,17 @@ replay 等值性，屬未來獨立工作；`LocationSpec` + `validate_location` 
 11. 內容生成沿用同一分工：生成器輸出 spec，`gen/validate.py`
     離線裁決；驗證失敗帶著具體錯誤重試，絕不寫入未經驗證的內容。
     生成/入場的角色一律 placed（不裝進容器）並帶 `mind`。
+12. **前端零權威。** 任何輸入路徑（打字、數字選單、Discord 按鈕、
+    網頁點擊、建議選項）都只產生一段純文字意圖並進入
+    `submit_intent`；不得有任何前端專屬的效果捷徑。除錯用的
+    prop 覆寫必須走 `engine.set_prop`（真實 committed 事件），
+    且預設關閉（Web 需 `--debug`）。
+13. **可見性只有一份實作。** 誰看得見什麼一律問
+    `resolve/visibility.py`；`resolve/view.py`（文字）與
+    `io/web/projection.py`（結構）只負責形狀，不得自行判斷。新增
+    任何隱藏語意（上鎖、隱匿、私有 prop）加在該模組一處，且事件
+    串流（`project_event`）不得洩漏快照拒絕揭露的東西。引擎自己
+    讀寫的 prop 鍵一律取自 `core/prop_classes.py`，不寫裸字串。
+14. **前端訂閱者不得炸掉 publish。** `_publish` 沒有 try/except，
+    訂閱者拋例外會攔腰中斷回合並讓所有客戶端失步——訂閱回呼
+    自行吞掉所有例外（`sessions.WebSession.on_event` 是範本）。

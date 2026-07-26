@@ -127,8 +127,8 @@ def _contested_defenders(
         target = world.entities.get(target_id)
         if target is None or target.kind != KIND_CHARACTER:
             continue
-        if target.props.get("dead") or any(
-            target.props.get(k) for k in restraint_keys
+        if world.prop_classes.is_dead(target) or world.prop_classes.is_restrained(
+            target
         ):
             continue
         if target.location_id != actor.location_id:
@@ -181,7 +181,9 @@ class ResolvePipeline:
         self.agents = agents
         self.max_retries = max_retries
 
-    async def resolve(self, actor_id: str, intent: str) -> ResolveResult:
+    async def resolve(
+        self, actor_id: str, intent: str, narrate: bool = True
+    ) -> ResolveResult:
         view = render_actor_view(self.world, actor_id)
         recent = render_recent_events(self.world, actor_id)
         problems: list[str] = []
@@ -221,7 +223,7 @@ class ResolvePipeline:
             # Validate the whole plan on a throwaway fork first, so a failure in
             # a later step doesn't leave earlier steps committed: the plan is
             # all-or-nothing and can be re-proposed cleanly.
-            ready, problems = await self._plan(actor_id, proposal.steps)
+            ready, problems = await self._plan(actor_id, intent, proposal.steps)
             if problems:
                 continue
 
@@ -246,8 +248,10 @@ class ResolvePipeline:
                     if isinstance(e, Speak)
                 )
 
-            narration = await self._narrate_success(
-                actor_id, intent, notes, speech, recent
+            narration = (
+                await self._narrate_success(actor_id, intent, notes, speech, recent)
+                if narrate
+                else ""
             )
             return ResolveResult(
                 ok=True,
@@ -256,11 +260,13 @@ class ResolvePipeline:
                 duration_minutes=total_minutes,
             )
 
-        narration = await self._narrate_failure(actor_id, intent, problems)
+        narration = (
+            await self._narrate_failure(actor_id, intent, problems) if narrate else ""
+        )
         return ResolveResult(ok=False, narration=narration, problems=problems)
 
     async def _plan(
-        self, actor_id: str, steps: list[PlannedStep]
+        self, actor_id: str, intent: str, steps: list[PlannedStep]
     ) -> tuple[list[_ReadyStep], list[str]]:
         """Dry-run every step against a fork, threading state between them.
 
@@ -276,6 +282,7 @@ class ResolvePipeline:
 
             verdict_problem = await self._review_step(
                 actor_id,
+                intent,
                 render_actor_view(fork, actor_id),
                 step.summary_note,
                 expansion.effects,
@@ -315,22 +322,30 @@ class ResolvePipeline:
     async def _review_step(
         self,
         actor_id: str,
+        intent: str,
         view: str,
         note: str,
         effects: list,
         world: WorldState,
         review_reasons: list[str] | None = None,
     ) -> str | None:
-        """Plausibility review + bookkeeping audit for flagged steps.
+        """Plausibility review + two-way bookkeeping audit for flagged steps.
 
         Runs when a step carries Custom effects, or when a guard flagged a
-        sensitive structured effect (creating entities, touching another
-        entity's state, unlocking with no known key). The audit closes the
-        "ghost success" hole: a Custom whose description (or the step's
-        note) claims a state change — took the key, walked to the study —
-        that no structured effect performs would otherwise commit as pretty
-        narration over unmoved state, and the false note would feed every
-        bystander's perception as fact.
+        sensitive structured effect (creating entities, destroying anything,
+        touching another entity's state, unlocking with no known key).
+
+        This is the only layer that sees the actor's *original intent*, the
+        step's note and the committed effects at once — everything below it
+        judges a single effect against world state, which cannot notice that
+        the effects and the sentence are about different things. So the audit
+        runs in both directions:
+
+        - `unbacked_claims` — the note claims a change no effect performs
+          ("ghost success": pretty narration over unmoved state).
+        - `unasked_effects` — an effect performs a change neither the intent
+          nor the note asked for ("drink from my ale" committing
+          destroy(purse), or a mug silently leaving the inventory).
         """
         customs = [e for e in effects if isinstance(e, Custom)]
         if not customs and not review_reasons:
@@ -340,7 +355,8 @@ class ResolvePipeline:
         committed = "\n".join(f"- {e.model_dump_json()}" for e in effects)
         prompt = (
             f"[World context]\n{view}\n\n"
-            f"[What {actor.name} wants to achieve]\n{described}\n\n"
+            f"[What {actor.name} actually asked to do]\n{intent}\n\n"
+            f"[What this step is meant to achieve]\n{described}\n\n"
             f"[Step log note]\n{note}\n\n"
             f"[Structured effects that will actually be committed]\n{committed}"
         )
@@ -358,6 +374,14 @@ class ResolvePipeline:
                 "taking, move_to for going, set_prop for unlocking, modify_num "
                 "for damage, transfer_num for payment or loot, destroy for "
                 "breaking) or reword the description and note as a mere attempt"
+            )
+        if verdict.unasked_effects:
+            unasked = "; ".join(verdict.unasked_effects)
+            return (
+                "the step commits changes nobody asked for: "
+                f"{unasked}. Every effect must serve the stated intent and be "
+                "stated in the note — drop the stray effect, or target the "
+                "entity the intent actually names"
             )
         return None
 

@@ -242,7 +242,7 @@ async def play(engine: GameEngine, player_id: str) -> None:
         print(result.narration)
         await engine.catch_up_npcs()  # NPCs live through the time you spent
         print_observations(engine, player_id)
-        if engine.world.get(player_id).props.get("dead"):
+        if engine.is_dead(player_id):
             print("You have fallen. This is where the journey ends.")
             break
         if hints:

@@ -1,7 +1,7 @@
 """Pipeline integration tests using deterministic fake models (no API key)."""
 
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
@@ -18,8 +18,10 @@ def make_agents(
     allowed: bool = True,
     reason: str = "",
     unbacked: list[str] | None = None,
+    unasked: list[str] | None = None,
     contest_outcome: str = "solid",
     contest_note: str = "",
+    plausibility_model=None,
 ) -> AgentSet:
     return AgentSet(
         proposer=Agent(
@@ -27,11 +29,13 @@ def make_agents(
         ),
         narrator=Agent(TestModel(custom_output_text=narration), output_type=str),
         plausibility=Agent(
-            TestModel(
+            plausibility_model
+            or TestModel(
                 custom_output_args={
                     "allowed": allowed,
                     "reason": reason,
                     "unbacked_claims": unbacked or [],
+                    "unasked_effects": unasked or [],
                 }
             ),
             output_type=PlausibilityVerdict,
@@ -1027,3 +1031,122 @@ def test_contest_multiplier_map_covers_every_verdict_tier():
     tiers = set(get_args(ContestVerdict.model_fields["outcome"].annotation))
     assert tiers == set(_CONTEST_MULTIPLIER)
     assert _RESTRAINT_HOLDS <= set(_CONTEST_MULTIPLIER)
+
+
+# ------------------------------------- intent fidelity: the effects must match
+# what the character actually asked for. The review is the only layer that sees
+# the intent, the note and the effects together — everything below it judges one
+# effect against world state and cannot notice they are about different things.
+
+
+def plausibility_recorder(prompts: list[str], **verdict) -> FunctionModel:
+    """A plausibility model that records the prompts it was given."""
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        for message in messages:
+            for part in message.parts:
+                content = getattr(part, "content", None)
+                if isinstance(content, str):
+                    prompts.append(content)
+        args = {
+            "allowed": True,
+            "reason": "",
+            "unbacked_claims": [],
+            "unasked_effects": [],
+        }
+        args.update(verdict)
+        return ModelResponse(parts=[ToolCallPart(tool_name="final_result", args=args)])
+
+    return FunctionModel(fn)
+
+
+def _give_hero_a_purse_and_a_mug(world: WorldState) -> None:
+    from engine.core import CreateEntity, Entity
+
+    world.commit(
+        "$system",
+        [
+            CreateEntity(
+                entity=Entity(id="purse", kind="item", name="錢包", container_id="hero")
+            ),
+            CreateEntity(
+                entity=Entity(id="mug", kind="item", name="麥酒", container_id="hero")
+            ),
+        ],
+    )
+
+
+DRINK_BUT_DESTROY_THE_PURSE = {
+    "effects": [{"type": "destroy", "entity_id": "purse"}],
+    "summary_note": "亞拉岡喝了一口他的麥酒。",
+    "duration_minutes": 1,
+}
+
+
+async def test_review_prompt_carries_the_original_intent(world: WorldState):
+    _give_hero_a_purse_and_a_mug(world)
+    prompts: list[str] = []
+    agents = make_agents(
+        proposer_stub(DRINK_BUT_DESTROY_THE_PURSE),
+        plausibility_model=plausibility_recorder(prompts),
+    )
+    await ResolvePipeline(world, agents).resolve("hero", "drink from my mug of ale")
+
+    assert prompts, "a destroy must reach the reviewer"
+    assert any("drink from my mug of ale" in p for p in prompts)
+
+
+async def test_unasked_effects_reject_the_whole_plan(world: WorldState):
+    # The live bug: intent "drink from my mug of ale" committing
+    # destroy(purse) with a note about the ale — the purse was the player's to
+    # destroy, so ownership never objected, and the log lied about it.
+    _give_hero_a_purse_and_a_mug(world)
+    agents = make_agents(
+        proposer_stub(DRINK_BUT_DESTROY_THE_PURSE),
+        unasked=["the purse is destroyed but the intent was about the mug of ale"],
+    )
+    result = await ResolvePipeline(world, agents).resolve(
+        "hero", "drink from my mug of ale"
+    )
+
+    assert not result.ok
+    assert any("nobody asked for" in p for p in result.problems)
+    assert "purse" in world.entities  # nothing committed
+
+
+async def test_destroying_a_held_item_still_commits_when_the_review_agrees(
+    world: WorldState,
+):
+    # The guard now flags every destroy, but a consumable the intent really did
+    # consume must still go through — reviewing is not forbidding.
+    _give_hero_a_purse_and_a_mug(world)
+    proposal = {
+        "effects": [{"type": "destroy", "entity_id": "mug"}],
+        "summary_note": "亞拉岡喝光了他的麥酒。",
+        "duration_minutes": 1,
+    }
+    agents = make_agents(proposer_stub(proposal))
+    result = await ResolvePipeline(world, agents).resolve("hero", "drain my ale")
+
+    assert result.ok
+    assert "mug" not in world.entities
+
+
+async def test_narrate_false_skips_the_narrator(world: WorldState):
+    # NPC turns read only problems/duration; narrating for them buys a string
+    # and throws it away.
+    narrator_calls: list[str] = []
+
+    def narrator_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        narrator_calls.append("called")
+        return ModelResponse(parts=[TextPart(content="敘事。")])
+
+    agents = make_agents(proposer_stub(PICKUP))
+    agents.narrator = Agent(FunctionModel(narrator_fn), output_type=str)
+
+    result = await ResolvePipeline(world, agents).resolve("hero", "撿劍", narrate=False)
+
+    assert result.ok
+    assert result.narration == ""
+    assert narrator_calls == []
+    assert world.get("sword").container_id == "hero"  # the action still happened

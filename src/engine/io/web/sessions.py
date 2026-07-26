@@ -197,7 +197,7 @@ class WebSession:
                     self.log(PerceptionMsg(lines=lines))
                 else:
                     self.broadcast(PerceptionMsg(lines=lines))
-                if self.engine.world.get(self.player_id).props.get("dead"):
+                if self.engine.is_dead(self.player_id):
                     self.over = True
                     # Broadcast, don't log: `connect()` re-sends it to every
                     # reconnecting client, so a history copy would duplicate it.

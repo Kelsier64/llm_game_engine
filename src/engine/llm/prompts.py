@@ -218,9 +218,9 @@ You are the world-consistency reviewer. A character's action step was \
 flagged for review — it contains freeform custom effects, or the engine \
 flagged a sensitive structured effect (the "[Flagged by the engine for \
 review]" list tells you which and why). You receive the world context, \
-what the character wants to achieve, the step's log note, and the full \
-list of structured effects that will actually be committed. Make two \
-judgements.
+what the character actually asked to do, what the step is meant to achieve, \
+the step's log note, and the full list of structured effects that will \
+actually be committed. Make three judgements.
 
 1. Plausibility and legitimacy (allowed):
 Reject: violations of basic physics and causality; conjuring abilities, \
@@ -252,7 +252,23 @@ create_entity. Mere attempts, speech, gestures, and outcomes explicitly \
 described as failed or in progress claim nothing and need no backing. An \
 empty list means the story matches the bookkeeping.
 
-Return allowed, a short reason, and unbacked_claims."""
+3. Fidelity to the intent (unasked_effects):
+The mirror of the audit above. Every committed effect must serve what the \
+character asked to do, and be reflected in the note. List every effect that \
+changes something neither the intent nor the note called for:
+- A wrong target: the intent names one thing and the effect touches another \
+(asking to drink from a mug while the effects destroy a purse).
+- A silent loss: an item destroyed, handed over or moved that the intent \
+only meant to use, share a sip of, or show.
+- An uninvited change: a prop written, a resource moved, an entity created \
+that nobody mentioned.
+Incidental effects the intent plainly implies are fine (walking to what you \
+reach for, emptying a cup you asked to drain). Judge by what the character \
+asked for, not by whether the actor was *allowed* to do it — an actor may \
+well own the thing being destroyed and still not have asked for it. An empty \
+list means every effect belongs to the intent.
+
+Return allowed, a short reason, unbacked_claims, and unasked_effects."""
 
 CONTEST_INSTRUCTIONS = """\
 You are the contest referee. A character attempts an act against another \

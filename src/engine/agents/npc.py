@@ -72,8 +72,13 @@ class NpcMind:
         if decision.plans is not None:
             self.memory.set_plans(decision.plans)
 
+        # narrate=False: the narrator writes second-person prose for a player to
+        # read, and nobody reads an NPC's. Only `problems` and
+        # `duration_minutes` are used below, so narrating here would buy a
+        # string and throw it away — one wasted model call per NPC turn, on the
+        # path that already scales with how many characters share the room.
         result = await engine.submit_intent(
-            self.npc_id, decision.intent, advance_clock=False
+            self.npc_id, decision.intent, advance_clock=False, narrate=False
         )
         if not result.ok:
             reasons = "；".join(result.problems)

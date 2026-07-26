@@ -233,11 +233,15 @@ def test_destroying_a_character_is_rejected(world: WorldState):
     assert any("not an object to erase" in p for p in exp.problems)
 
 
-def test_consuming_a_held_item_needs_no_review(world: WorldState):
+def test_consuming_a_held_item_is_still_reviewed(world: WorldState):
+    # Holding the thing permits destroying it, but says nothing about whether
+    # it is the thing the intent named — the live "drink my ale" turn that
+    # committed destroy(purse) passed exactly this ownership test. Every
+    # destroy goes to the one layer that sees intent, note and effects at once.
     _spawn(world, Entity(id="bread", kind="item", name="麵包", container_id="hero"))
     exp = expand_effects(world, "hero", [Destroy(entity_id="bread")])
     assert exp.problems == []
-    assert exp.review_reasons == []
+    assert any("destroying" in r and "holds" in r for r in exp.review_reasons)
 
 
 def test_destroying_an_unheld_item_goes_to_review(world: WorldState):
