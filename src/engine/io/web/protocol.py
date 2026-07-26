@@ -236,7 +236,10 @@ class ScenarioInfo(BaseModel):
 
 class SaveInfo(BaseModel):
     slot: str  # opaque save identifier used to resume
-    scenario: str = ""  # best-effort; save files don't record their scenario
+    # The scenario the save's log replays against (`SaveFile.bind_scenario`).
+    # "" for a pre-stamp save whose scenario can no longer be determined —
+    # such a slot can be listed but not resumed.
+    scenario: str = ""
     events: int
 
 

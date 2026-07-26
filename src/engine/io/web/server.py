@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from engine.core.world import ApplyError
-from engine.io.persistence import SaveFile
+from engine.io.persistence import SaveFile, ScenarioMismatch
 from engine.io.web.protocol import (
     CreateSessionRequest,
     CreateSessionResponse,
@@ -34,7 +34,6 @@ from engine.io.web.protocol import (
     SaveInfo,
     ScenarioInfo,
     SetHintsMsg,
-    SuggestionsMsg,
     client_from_json,
 )
 from engine.io.web.sessions import SessionManager, WebSession
@@ -92,10 +91,17 @@ def create_app(manager: SessionManager | None = None) -> FastAPI:
             try:
                 save = SaveFile(p)
                 count = save.count()
+                scenario = save.meta("scenario")
                 save.close()
             except Exception:
                 continue
-            infos.append(SaveInfo(slot=slot, events=count))
+            # Pre-`bind_scenario` saves record nothing. The slot doubled as the
+            # scenario id for saves this lobby created, so try that — and if no
+            # such scenario exists, report "" and let the client grey the row
+            # out rather than offering a Continue that can only 404.
+            if scenario is None:
+                scenario = slot if (SCENARIOS_DIR / f"{slot}.yaml").exists() else ""
+            infos.append(SaveInfo(slot=slot, scenario=scenario, events=count))
         return infos
 
     @app.post("/api/sessions")
@@ -104,13 +110,22 @@ def create_app(manager: SessionManager | None = None) -> FastAPI:
         if not path.exists():
             raise HTTPException(status_code=404, detail=f"no scenario {body.scenario!r}")
         save_path = str(_save_path(body.save)) if body.save else None
-        session = manager.create_session(str(path), body.scenario, save_path)
+        try:
+            session = manager.create_session(str(path), body.scenario, save_path)
+        except ScenarioMismatch as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return CreateSessionResponse(session_id=session.session_id)
 
     @app.websocket("/ws/{session_id}")
     async def game_socket(websocket: WebSocket, session_id: str) -> None:
         session = manager.get(session_id)
         if session is None:
+            # Accept *then* close: closing before accept is an ASGI handshake
+            # denial (HTTP 403), and a rejected handshake never hands the
+            # browser a close code — it sees 1006 and reconnects forever on a
+            # stale deep link. Accepting first makes 4404 actually arrive, so
+            # the client can drop the link and go back to the menu.
+            await websocket.accept()
             await websocket.close(code=4404)
             return
         await websocket.accept()
@@ -191,12 +206,13 @@ async def _dispatch(
             session.send_to(queue, session.snapshot_message())
         case SetHintsMsg():
             session.hints = message.on
-            session.suggestions = (
-                await session.engine.suggest_actions(session.player_id)
-                if session.hints
-                else []
-            )
-            session.broadcast(SuggestionsMsg(options=session.suggestions))
+            # Background task, like an intent: awaiting the suggester here
+            # would stall this socket's receive loop for the several seconds
+            # the small model takes — the player couldn't even type in the
+            # meantime, and `busy` replies would stop arriving.
+            task = asyncio.create_task(session.refresh_suggestions())
+            turns.add(task)
+            task.add_done_callback(turns.discard)
         case DebugSetPropMsg():
             if not session.debug:
                 session.send_to(queue, ErrorMsg(code="forbidden", message="debug mode is off"))

@@ -56,8 +56,13 @@ cd web && npm test        # vitest: spriteMap resolution, camera math, protocol 
 
 ## Notes
 
-- The client never holds authority: every action (typed, a suggestion, a click)
-  is plain intent text sent to the server, which runs the same
-  propose/adjudicate pipeline as the CLI.
+- The client never holds authority: every action (typed, a suggestion, a
+  number key) is plain intent text sent to the server, which runs the same
+  propose/adjudicate pipeline as the CLI. Clicking a token on the board is the
+  one interaction that sends *nothing* — it only opens a local inspector card.
 - Snapshots are authoritative; the client repaints from them, so it always
-  resyncs on reconnect. Progressive event animation is a later phase.
+  resyncs on reconnect. Between snapshots the director animates the committed
+  event stream (walks, speech bubbles, hp floats) on the same live tokens.
+- Name plates are clamped in width and laid out to avoid each other and the
+  landmark captions (`Board.layoutLabels`), so neighbouring characters don't
+  print their names through one another.

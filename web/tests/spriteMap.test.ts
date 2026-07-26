@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initial, resolveToken } from "../src/render/spriteMap";
+import { initial, resolveLandmark, resolveToken } from "../src/render/spriteMap";
 
 const GOLD = 0xe0b83a;
 const STEEL = 0xc2c8d2;
@@ -47,6 +47,21 @@ describe("resolveToken", () => {
     const t = resolveToken({ kind: "gizmo", tags: [], name: "zztop", props: {} });
     expect(t.glyph).toBe("Z");
     expect(t.shape).toBe("square");
+  });
+});
+
+describe("resolveLandmark", () => {
+  it("picks a pictogram from the landmark's name", () => {
+    expect(resolveLandmark("the soot-black hearth").icon).toBe("hearth");
+    expect(resolveLandmark("corner_table").icon).toBe("table");
+    expect(resolveLandmark("bar").icon).toBe("counter");
+    expect(resolveLandmark("stacked crates").icon).toBe("crate");
+  });
+
+  it("still renders something for an unknown landmark", () => {
+    const lm = resolveLandmark("orrery");
+    expect(lm.icon).toBe("plain");
+    expect(lm.glyph).toBe("O");
   });
 });
 

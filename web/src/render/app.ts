@@ -5,12 +5,17 @@
 import { Application } from "pixi.js";
 import { AnimationDirector } from "../anim/director";
 import type { ServerMessage } from "../net/protocol";
-import { Board } from "./scene";
+import { Board, type Inspectable } from "./scene";
 
 export class GameApp {
   readonly app = new Application();
   private readonly board = new Board();
   private readonly director = new AnimationDirector(this.board);
+
+  /** Called when the player clicks a token — inspection only, no authority. */
+  set onSelect(handler: (what: Inspectable) => void) {
+    this.board.onSelect = handler;
+  }
 
   async init(mount: HTMLElement): Promise<void> {
     await this.app.init({
@@ -23,6 +28,11 @@ export class GameApp {
     mount.appendChild(this.app.canvas);
     this.app.stage.addChild(this.board.root);
     this.board.ticker = this.app.ticker;
+    // `resizeTo` only *schedules* a measurement, so app.screen is still Pixi's
+    // 800x600 default right after init(). Force the measure now, or the first
+    // camera fit sizes the grid for a canvas that doesn't exist and the board
+    // renders clipped until the next window resize.
+    this.app.resize();
     this.board.setViewport(this.app.screen.width, this.app.screen.height);
     this.app.renderer.on("resize", () =>
       this.board.setViewport(this.app.screen.width, this.app.screen.height),

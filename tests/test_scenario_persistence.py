@@ -1,8 +1,12 @@
+import sqlite3
+import threading
 from pathlib import Path
+
+import pytest
 
 from engine.api import GameEngine
 from engine.core import SetProp, WorldState
-from engine.io.persistence import SaveFile
+from engine.io.persistence import SaveFile, ScenarioMismatch
 from engine.io.scenario import load_scenario, parse_scenario
 
 DEMO = Path(__file__).parent.parent / "scenarios" / "demo.yaml"
@@ -91,6 +95,58 @@ def test_scenario_world_replays_through_savefile(tmp_path):
     events = reopened.load_events()
     rebuilt = WorldState.replay(scenario.space, events, scenario.start_time)
     assert rebuilt.snapshot() == world.snapshot()
+
+
+def test_savefile_appends_from_a_thread_it_was_not_opened_in(tmp_path):
+    # The web server opens the save inside FastAPI's threadpool (POST
+    # /api/sessions is a sync `def`) but appends every later event from the
+    # event loop thread. sqlite's default same-thread check turned that into a
+    # hard crash on the first committed event, killing the socket silently.
+    scenario = load_scenario(DEMO)
+    world = WorldState.genesis(scenario.space, scenario.entities, scenario.start_time)
+    genesis = world.log.events[0]
+
+    opened: list[SaveFile] = []
+    worker = threading.Thread(target=lambda: opened.append(SaveFile(tmp_path / "x.db")))
+    worker.start()
+    worker.join()
+
+    save = opened[0]
+    save.append(genesis)  # a different thread than the one that opened it
+    assert save.count() == 1
+    save.close()
+
+
+def test_savefile_binds_its_scenario_and_rejects_a_foreign_one(tmp_path):
+    # A log only means anything replayed onto the genesis it was written
+    # against, so the save records which scenario that was — the web lobby
+    # reads it to offer "continue", and a mismatched pairing must fail loudly
+    # instead of quietly building a corrupt world.
+    save = SaveFile(tmp_path / "slot.db")
+    save.bind_scenario("demo")
+    assert save.meta("scenario") == "demo"
+
+    save.bind_scenario("demo")  # re-opening the same pairing is fine
+
+    with pytest.raises(ScenarioMismatch):
+        save.bind_scenario("tavern")
+    save.close()
+
+
+def test_savefile_written_before_the_meta_table_is_stamped_on_open(tmp_path):
+    # Legacy saves carry no scenario; the first bind adopts one rather than
+    # rejecting a file that predates the table.
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+    conn.commit()
+    conn.close()
+
+    save = SaveFile(path)
+    assert save.meta("scenario") is None
+    save.bind_scenario("manor")
+    assert save.meta("scenario") == "manor"
+    save.close()
 
 
 def test_engine_persists_genesis(tmp_path):

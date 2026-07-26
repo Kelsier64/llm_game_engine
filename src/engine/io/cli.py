@@ -34,6 +34,10 @@ def build_engine(scenario_path: str, save_path: str | None) -> tuple[GameEngine,
     save = None
     if save_path:
         save = SaveFile(save_path)
+        # Stamp (or verify) the scenario this log belongs to, so a lobby can
+        # offer "continue" without guessing and a wrong pairing fails loudly
+        # instead of replaying onto a foreign genesis.
+        save.bind_scenario(Path(scenario_path).stem)
         events = save.load_events()
     else:
         events = []

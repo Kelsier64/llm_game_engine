@@ -112,6 +112,43 @@ export function resolveToken(input: TokenInput): TokenStyle {
   return { color, glyph: initial(input.name), shape };
 }
 
-export function resolveLandmark(name: string): { color: number; glyph: string } {
-  return { color: 0x5a6070, glyph: initial(name) };
+// ------------------------------------------------------------- landmarks
+
+/** Which pictogram scene.ts draws for a landmark's footprint. */
+export type LandmarkIcon =
+  | "hearth"
+  | "counter"
+  | "table"
+  | "seat"
+  | "bed"
+  | "shelf"
+  | "crate"
+  | "water"
+  | "plain";
+
+export interface LandmarkStyle {
+  color: number;
+  glyph: string;
+  icon: LandmarkIcon;
+}
+
+// Landmarks are scenario prose ("the long table", "a soot-black hearth"), so
+// matching is by keyword — same "always render *something*" contract as the
+// token table: an unrecognised landmark falls back to a plain marked footprint.
+const LANDMARK_TABLE: Array<[RegExp, { color: number; icon: LandmarkIcon }]> = [
+  [/hearth|fireplace|fire|forge|brazier|stove/i, { color: 0xd98a4a, icon: "hearth" }],
+  [/bar\b|counter|bench top|taproom/i, { color: 0x9c7748, icon: "counter" }],
+  [/table|desk|workbench|altar/i, { color: 0x8d6f4a, icon: "table" }],
+  [/chair|stool|seat|pew/i, { color: 0x7d6448, icon: "seat" }],
+  [/bed|bunk|cot|hammock/i, { color: 0x7a6a86, icon: "bed" }],
+  [/shelf|shelves|rack|bookcase|cupboard|cabinet/i, { color: 0x8a7350, icon: "shelf" }],
+  [/crate|barrel|cask|chest|box|strongbox|sack/i, { color: 0x9c7748, icon: "crate" }],
+  [/water|well|trough|dock|pier|river|pool|fountain/i, { color: 0x4a8ba8, icon: "water" }],
+];
+
+export function resolveLandmark(name: string): LandmarkStyle {
+  for (const [re, style] of LANDMARK_TABLE) {
+    if (re.test(name)) return { ...style, glyph: initial(name) };
+  }
+  return { color: 0x5a6070, glyph: initial(name), icon: "plain" };
 }

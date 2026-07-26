@@ -5,7 +5,12 @@
 import type { ConnectionStatus } from "../net/connection";
 import type { SceneSnapshot, ServerMessage } from "../net/protocol";
 
-export type LogKind = "narration" | "narration-fail" | "perception" | "system";
+export type LogKind =
+  | "narration"
+  | "narration-fail"
+  | "perception"
+  | "system"
+  | "intent"; // the player's own submitted text, echoed back
 
 export interface LogEntry {
   kind: LogKind;
@@ -102,7 +107,7 @@ export class Store {
         break;
       case "turn_started":
         this.set({ turnInProgress: true });
-        this.append({ kind: "system", text: `▸ ${message.intent}` });
+        this.append({ kind: "intent", text: `▸ ${message.intent}` });
         break;
       case "narration":
         this.append({

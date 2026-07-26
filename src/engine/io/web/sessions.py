@@ -143,6 +143,10 @@ class WebSession:
         Order: session_info → current snapshot → scrollback → suggestions
         (→ game_over if already ended). The fresh snapshot is authoritative, so
         a reconnecting client always resyncs regardless of what it missed.
+
+        game_over is connection state, not scrollback: `run_turn` only
+        broadcasts it, and this tail is the one durable copy. Logging it too
+        would replay it a second time here and double the banner.
         """
         self.clients.append(queue)
         self.send_to(
@@ -195,7 +199,9 @@ class WebSession:
                     self.broadcast(PerceptionMsg(lines=lines))
                 if self.engine.world.get(self.player_id).props.get("dead"):
                     self.over = True
-                    self.log(GameOverMsg(text=_GAME_OVER_TEXT))
+                    # Broadcast, don't log: `connect()` re-sends it to every
+                    # reconnecting client, so a history copy would duplicate it.
+                    self.broadcast(GameOverMsg(text=_GAME_OVER_TEXT))
             finally:
                 # Whatever happened, close the turn so the client re-enables
                 # input and resyncs — an unexpected engine raise must not leave
@@ -205,10 +211,21 @@ class WebSession:
         # Suggestions run outside the lock so the several-second suggester call
         # never blocks the player's next input; a late menu just repopulates.
         if not self.over:
-            self.suggestions = (
-                await self.engine.suggest_actions(self.player_id) if self.hints else []
-            )
-            self.broadcast(SuggestionsMsg(options=self.suggestions))
+            await self.refresh_suggestions()
+
+    async def refresh_suggestions(self) -> None:
+        """Rebuild and broadcast the action menu (empty when hints are off).
+
+        Awaits a several-second small-model call, so every caller runs it off
+        the socket's receive loop. `hints` is re-read *after* the await: a
+        player who toggled hints off mid-call must not get the in-flight menu
+        landing on top of the empty one.
+        """
+        options = await self.engine.suggest_actions(self.player_id) if self.hints else []
+        if not self.hints:
+            options = []
+        self.suggestions = options
+        self.broadcast(SuggestionsMsg(options=options))
 
 
 _GAME_OVER_TEXT = "You have fallen. This is where the journey ends."

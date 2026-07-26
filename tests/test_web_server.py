@@ -20,6 +20,8 @@ from pydantic_ai.models.test import TestModel
 from engine.agents.suggest import ActionSuggester
 from engine.api import GameEngine
 from engine.core import Entity, Event, Speak, WorldState
+from engine.io.persistence import SaveFile, ScenarioMismatch
+from engine.io.web import server
 from engine.io.web.server import _dispatch, create_app
 from engine.io.web.sessions import SessionManager
 from engine.llm.schemas import ActionSuggestions
@@ -92,10 +94,83 @@ def test_create_session_and_connect_handshake(world: WorldState):
         assert "snapshot" in types
 
 
+async def test_unknown_session_accepts_before_closing_with_4404(world: WorldState):
+    # Asserted at the ASGI level on purpose: TestClient reports a pre-accept
+    # close as a clean 4404 either way, but a real server can't. Closing
+    # before accept is an ASGI handshake *denial* — uvicorn answers HTTP 403
+    # and no close frame is ever sent, so the browser sees a bare 1006 and
+    # reconnects forever on a stale #session= deep link. Only an accepted
+    # socket carries the code, so accept must come first.
+    app = create_app(_stub_manager(world, []))
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "root_path": "",
+        "path": "/ws/no_such_session",
+        "raw_path": b"/ws/no_such_session",
+        "query_string": b"",
+        "headers": [],
+        "subprotocols": [],
+    }
+    incoming = iter([{"type": "websocket.connect"}, {"type": "websocket.disconnect", "code": 1005}])
+    sent: list[dict] = []
+
+    async def receive():
+        return next(incoming)
+
+    async def send(message):
+        sent.append(message)
+
+    await app(scope, receive, send)
+
+    kinds = [m["type"] for m in sent]
+    assert kinds == ["websocket.accept", "websocket.close"]
+    assert sent[-1]["code"] == 4404
+
+
 def test_unknown_scenario_is_404(world: WorldState):
     client = TestClient(create_app(_stub_manager(world, [])))
     resp = client.post("/api/sessions", json={"scenario": "does_not_exist"})
     assert resp.status_code == 404
+
+
+def test_saves_report_the_scenario_they_belong_to(world: WorldState, tmp_path, monkeypatch):
+    # The lobby used to pass the slot *as* the scenario id, so every save whose
+    # slot wasn't also a scenario name answered "Continue" with a 404. The save
+    # now records its own scenario and the listing hands it over.
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    stamped = SaveFile(saves / "web_night3.db")
+    stamped.bind_scenario("tavern")
+    stamped.close()
+    SaveFile(saves / "web_ancient.db").close()  # no scenario, no such file either
+    monkeypatch.setattr(server, "SAVES_DIR", saves)
+
+    client = TestClient(create_app(_stub_manager(world, [])))
+    listed = {s["slot"]: s for s in client.get("/api/saves").json()}
+
+    assert listed["night3"]["scenario"] == "tavern"
+    # Unresumable, but still listed — the client greys the row rather than
+    # offering a Continue that can only fail.
+    assert listed["ancient"]["scenario"] == ""
+
+
+def test_resuming_a_save_under_a_foreign_scenario_is_409(world: WorldState):
+    # build_engine raises when a save's recorded scenario disagrees with the
+    # one being loaded (see test_scenario_persistence); the lobby must turn
+    # that into a conflict the client can explain, not a 500.
+    def factory(scenario_path, save_path):
+        raise ScenarioMismatch("save was written for scenario 'manor', not 'tavern'")
+
+    client = TestClient(create_app(SessionManager(factory)))
+    resp = client.post("/api/sessions", json={"scenario": "tavern", "save": "night3"})
+
+    assert resp.status_code == 409
+    assert "manor" in resp.json()["detail"]
 
 
 def test_intent_turn_message_order_and_no_problem_leak(world: WorldState):
@@ -226,6 +301,53 @@ async def test_debug_set_prop_applies_with_debug(world: WorldState):
     assert any('"type":"snapshot"' in m for m in _drain(queue))
 
 
+async def test_set_hints_does_not_block_the_receive_loop(world: WorldState):
+    # The suggester is a several-second small-model call. Awaiting it inside
+    # _dispatch would stall this socket's receive loop for its whole duration —
+    # the player couldn't type and `busy` replies would stop arriving. It has
+    # to be handed off as a background task, like an intent.
+    session, queue = await _started(_stub_manager(world, ["look around"]))
+    gate = asyncio.Event()
+
+    async def slow_suggest(_world, _actor_id):
+        await gate.wait()
+        return ["look around"]
+
+    session.engine.suggester.suggest = slow_suggest
+    tasks: set[asyncio.Task] = set()
+
+    await asyncio.wait_for(
+        _dispatch(session, queue, '{"type":"set_hints","on":true}', tasks), timeout=1
+    )
+    assert tasks, "set_hints must leave a pending task behind, not have finished inline"
+
+    gate.set()
+    await asyncio.gather(*tasks)
+    assert any('"type":"suggestions"' in m for m in _drain(queue))
+
+
+async def test_hints_toggled_off_mid_call_wins_over_the_in_flight_menu(
+    world: WorldState,
+):
+    # Turning hints off while a refresh is in flight must leave the menu
+    # empty: the late reply must not land on top of the player's choice.
+    session, _queue = await _started(_stub_manager(world, ["look around"]))
+    gate = asyncio.Event()
+
+    async def slow_suggest(_world, _actor_id):
+        await gate.wait()
+        return ["look around"]
+
+    session.engine.suggester.suggest = slow_suggest
+    refresh = asyncio.create_task(session.refresh_suggestions())
+    await asyncio.sleep(0)
+    session.hints = False
+    gate.set()
+    await refresh
+
+    assert session.suggestions == []
+
+
 async def test_bad_message_reports_error(world: WorldState):
     session, queue = await _started(_stub_manager(world, []))
     await _dispatch(session, queue, '{"type":"nonsense"}', set())
@@ -275,3 +397,19 @@ async def test_player_death_ends_turn_and_blocks_further_intents(space, start_ti
 
     await _dispatch(session, queue, '{"type":"intent","text":"again"}', set())
     assert any('"code":"session_over"' in m for m in _drain(queue))
+
+
+async def test_reconnect_after_death_sends_game_over_once(space, start_time):
+    # game_over lives in the connect() tail, not in the scrollback: logging it
+    # as well replayed it a second time on reconnect and doubled the banner.
+    manager = _stub_manager(_hp_world(space, start_time), [], proposals=(_SPEAK,))
+    session, queue = await _started(manager)
+    session.engine.modify_num("hero", "hp", -100, minimum=0)
+    _drain(queue)
+
+    await session.run_turn("look around")
+    assert sum('"type":"game_over"' in m for m in _drain(queue)) == 1
+
+    rejoin: asyncio.Queue[str] = asyncio.Queue()
+    await session.connect(rejoin)
+    assert sum('"type":"game_over"' in m for m in _drain(rejoin)) == 1

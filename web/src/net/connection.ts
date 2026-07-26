@@ -11,9 +11,13 @@ export type ConnectionStatus = "connecting" | "open" | "reconnecting" | "closed"
 export interface ConnectionHandlers {
   onMessage: (message: ServerMessage) => void;
   onStatus?: (status: ConnectionStatus) => void;
+  /** The session no longer exists server-side (e.g. after a restart). */
+  onGone?: () => void;
 }
 
 const MAX_BACKOFF_MS = 8000;
+// Server's close code for an unknown session id — retrying can never succeed.
+const CLOSE_UNKNOWN_SESSION = 4404;
 
 export class GameConnection {
   private ws: WebSocket | null = null;
@@ -56,10 +60,17 @@ export class GameConnection {
       this.handlers.onMessage(parseServerMessage(ev.data as string));
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev: CloseEvent) => {
       this.ws = null;
       if (this.closedByUser) {
         this.handlers.onStatus?.("closed");
+        return;
+      }
+      if (ev.code === CLOSE_UNKNOWN_SESSION) {
+        // Stale deep link / restarted server: no amount of retrying helps.
+        this.closedByUser = true;
+        this.handlers.onStatus?.("closed");
+        this.handlers.onGone?.();
         return;
       }
       this.handlers.onStatus?.("reconnecting");

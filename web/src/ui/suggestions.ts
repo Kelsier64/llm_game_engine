@@ -17,10 +17,15 @@ export function createSuggestions(
     if (s.suggestions !== last) {
       last = s.suggestions;
       el.replaceChildren(
-        ...s.suggestions.map((text) => {
+        ...s.suggestions.map((text, i) => {
           const b = document.createElement("button");
           b.className = "suggestion";
-          b.textContent = text;
+          // The number is the same shortcut the input bar listens for.
+          const key = document.createElement("span");
+          key.className = "key";
+          key.textContent = String(i + 1);
+          b.append(key, document.createTextNode(text));
+          b.title = text;
           b.addEventListener("click", () => send({ type: "intent", text }));
           return b;
         }),
