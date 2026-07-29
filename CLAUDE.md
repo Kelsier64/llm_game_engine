@@ -38,6 +38,10 @@ uv run python -m engine.io.generate "<brief>"        # generate a scenario → s
   new bug classes get added there, in one place.
 - `docs/playtest_report.md` — playtest history and fix log.
 - `docs/freedom_roadmap.md` — the phase roadmap.
+- `docs/simplification_plan.md` — the convergence list: ranked places the
+  architecture can shed complexity, plus what looks redundant but is
+  load-bearing. Doc-derived, not yet code-verified — items marked `待確認`
+  need a read of the code first.
 
 ## Working conventions
 
