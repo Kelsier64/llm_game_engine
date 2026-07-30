@@ -38,6 +38,10 @@ uv run python -m engine.io.generate "<brief>"        # generate a scenario → s
   new bug classes get added there, in one place.
 - `docs/playtest_report.md` — playtest history and fix log.
 - `docs/freedom_roadmap.md` — the phase roadmap.
+- `docs/design_critique.md` — design-quality assessment (Chinese): what the
+  architecture gets right, its named weaknesses (W1–W6, cost/latency first),
+  and a suggested order of attack. Opinion, not spec — the roadmap still owns
+  what gets built next.
 
 ## Working conventions
 
